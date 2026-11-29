@@ -16,6 +16,10 @@ LONG, LONG_W = 1800, 1.2  # 독점 30분 초과분은 페널티 1.2배
 QUICK_MAX = 5          # --quick 독점의 최대 분
 QUICK_PEN = 1800       # 페널티가 이 값(초) 이상이면 quick 우선권 없음(남용 방지)
 COMPILE_RE = r"furiosa-compiler|furiosa-llm\s+build|compile"  # 환경변수 FURY_COMPILE_RE 로 변경
+GIB = 1 << 30
+MEM_START = float(os.environ.get("FURY_MEM_START_GIB", 120))  # 컨테이너 메모리가 이보다 크면 독점 시작을 기다린다
+MEM_WARN = float(os.environ.get("FURY_MEM_WARN_GIB", 80))     # 내 작업 트리 RSS가 이보다 크면 본인에게 안내
+MEM_ALL = float(os.environ.get("FURY_MEM_ALL_GIB", 180))      # 컨테이너 전체가 이보다 크면 대기자에게도 안내
 SERVE_RE = r"furiosa-llm\s+serve|furiosa-serve|vllm|api_server"   # 환경변수 FURY_SERVE_RE 로 변경
 
 
@@ -57,6 +61,42 @@ def records():
         return []
 
 
+def cgroup_gib():
+    """컨테이너(cgroup) 전체 메모리 사용량(GiB). 읽을 수 없으면 None."""
+    for f in ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"):
+        try:
+            return int(Path(f).read_text()) / GIB
+        except (OSError, ValueError):
+            pass
+    return None
+
+
+def tree_gib(root):
+    """root 프로세스와 그 자손(같은 세션 포함)의 RSS 합계(GiB). /proc 이 없으면 0."""
+    try:
+        page, kids, sess, rss = os.sysconf("SC_PAGE_SIZE"), {}, {}, {}
+        for d in os.listdir("/proc"):
+            if not d.isdigit():
+                continue
+            try:
+                f = Path(f"/proc/{d}/stat").read_text().rsplit(")", 1)[1].split()
+                rss[int(d)] = int(Path(f"/proc/{d}/statm").read_text().split()[1]) * page
+            except (OSError, IndexError, ValueError):
+                continue
+            kids.setdefault(int(f[1]), []).append(int(d))
+            sess[int(d)] = int(f[3])
+    except OSError:
+        return 0.0
+    seen, todo = set(), [root]
+    while todo:
+        x = todo.pop()
+        if x not in seen:
+            seen.add(x)
+            todo += kids.get(x, [])
+    seen |= {x for x, s in sess.items() if s == root}
+    return sum(rss.get(x, 0) for x in seen) / GIB
+
+
 def alive(e):
     if now() - e["beat"] > STALE:
         return False
@@ -82,7 +122,7 @@ def finish(st, reason):
     mult = (min(dur, LONG) + LONG_W * max(dur - LONG, 0)) / dur if dur else 1
     log({"kind": "exclusive", "user": h["user"], "start": h["t"], "end": t, "dur": round(dur),
          "contested": round(cont), "weight": round((cont + (dur - cont) * UNCONTESTED_W) * mult),
-         "cmd": h["cmd"], "why": h.get("why", ""), "reason": reason})
+         "cmd": h["cmd"], "why": h.get("why", ""), "reason": reason, "peak_gib": h.get("peak", 0)})
     if reason == "stale" and h.get("pgid"):  # 래퍼가 죽었는데 자식이 남아 있으면 정리
         try:
             os.killpg(h["pgid"], signal.SIGKILL)
@@ -143,7 +183,11 @@ def acquire(user, cmd, why="", quick=False):
             st["queue"] = [x for x in st["queue"] if x["pid"] != me["pid"]] + [me]
             if st["holder"] is None and pick(st)["pid"] == me["pid"]:
                 me.setdefault("ready", now())
-                if quick or now() - me["ready"] >= YIELD:
+                mem = cgroup_gib()
+                if mem is not None and mem > MEM_START:
+                    if n % 15 == 0:
+                        print(f"fury: 컨테이너 메모리 {mem:.0f} GiB (기준 {MEM_START:.0f} GiB 초과). 내려가면 자동으로 시작합니다.", file=sys.stderr)
+                elif quick or now() - me["ready"] >= YIELD:
                     st["queue"] = [x for x in st["queue"] if x["pid"] != me["pid"]]
                     me["t"] = now()
                     st["holder"] = me
@@ -157,17 +201,20 @@ def acquire(user, cmd, why="", quick=False):
         if n % 15 == 0:
             who = f"{h['user']}가 사용 중" if h else "순번 확인 중"
             print(f"fury: 대기 중 ({who}, 대기열 {ahead}명). 끝나면 자동으로 시작합니다.", file=sys.stderr)
+            mem = cgroup_gib()
+            if mem is not None and mem > MEM_ALL:
+                print(f"fury: 참고: 컨테이너 메모리가 {mem:.0f} GiB로 한도(200 GiB)에 가까워요. 시작을 서두르지 마세요.", file=sys.stderr)
         n += 1
         time.sleep(1)
 
 
-def beat(pid, pgid):
+def beat(pid, pgid, gib=0):
     with locked():
         st = load()
         h = st["holder"]
         if not h or h["pid"] != pid:
             return False
-        h["beat"], h["pgid"] = now(), pgid
+        h["beat"], h["pgid"], h["peak"] = now(), pgid, round(max(h.get("peak", 0), gib), 1)
         tick(st)
         save(st)
         return True
@@ -207,7 +254,7 @@ def run(a):
         p = subprocess.Popen(cmd, start_new_session=True, env={**os.environ, "FURY_SESSION": "1"})
         if a.exclusive:
             beat(pid, p.pid)
-        flagged, last_nudge = False, 0
+        flagged, last_nudge, warned = False, 0, False
         while True:
             try:
                 rc = p.wait(timeout=BEAT)
@@ -215,9 +262,14 @@ def run(a):
             except subprocess.TimeoutExpired:
                 pass
             if a.exclusive:
-                if not beat(pid, p.pid):
+                gib = tree_gib(p.pid)
+                if not beat(pid, p.pid, gib):
                     reason, rc = "revoked", 124
                     break
+                if gib > MEM_WARN and not warned:
+                    warned = True
+                    print(f"fury: 참고: 이 작업이 메모리 {gib:.0f} GiB를 쓰고 있어요. 컨테이너 한도(200 GiB)를 넘으면 모두의 작업이 "
+                          "종료될 수 있으니 동시에 여러 개를 돌리고 있다면 하나씩 돌려 주세요.", file=sys.stderr)
                 if now() - t0 > max_s and now() - last_nudge > 60 and load()["queue"]:
                     last_nudge = now()
                     print(f"fury: 예정 시간({max_s // 60}분)을 넘겼고 {len(load()['queue'])}명이 기다리고 있어요. "
@@ -289,11 +341,14 @@ def build_report(days=7, top=5):
     slow = [{"user": r["user"], "cmd": r["cmd"][:100], "min": m(r["dur"]), "contested_min": m(r["contested"]),
              "reason": r["reason"], "start": time.strftime("%m-%d %H:%M", time.localtime(r["start"]))}
             for r in sorted(ex, key=lambda r: -r["dur"])[:top]]
+    heavy = [{"user": r["user"], "cmd": r["cmd"][:100], "peak_gib": r["peak_gib"],
+              "start": time.strftime("%m-%d %H:%M", time.localtime(r["start"]))}
+             for r in sorted((r for r in ex if r.get("peak_gib")), key=lambda r: -r["peak_gib"])[:top]]
     h = st["holder"]
     return {"days": days, "me": user_of(os.getcwd()) or os.environ.get("FURY_USER"),
             "holder": {"user": h["user"], "cmd": h["cmd"][:100], "min": m(t - h["t"])} if h else None,
             "queue": [{"user": q["user"], "cmd": q["cmd"][:100]} for q in sorted(st["queue"], key=lambda x: (pen.get(x["user"], 0), x["t"]))],
-            "users": rows, "slow_jobs": slow, "by_command": by_cmd[:top]}
+            "users": rows, "slow_jobs": slow, "heavy_mem_jobs": heavy, "by_command": by_cmd[:top]}
 
 
 def report(a):
@@ -311,6 +366,9 @@ def report(a):
     print("오래 걸린 작업")
     for s in r["slow_jobs"]:
         print(f"  {s['min']}분 {s['user']} {s['start']} [{s['reason']}] {s['cmd']}")
+    print("메모리 많이 쓴 작업 (작업 트리 RSS 최대)")
+    for s in r["heavy_mem_jobs"]:
+        print(f"  {s['peak_gib']} GiB {s['user']} {s['start']} {s['cmd']}")
     print("명령별 누적")
     for g in r["by_command"]:
         print(f"  {g['cmd']}: {g['count']}회, 합 {g['total_min']}분, 평균 {g['avg_min']}분, 최장 {g['max_min']}분 ({', '.join(g['users'])})")

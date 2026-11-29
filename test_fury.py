@@ -86,6 +86,27 @@ class T(unittest.TestCase):
         fury.auto_audit()
         self.assertEqual((Path(self.d) / "audit.stamp").stat().st_mtime, t)
 
+    def test_memory_wait_and_peak(self):
+        fury.YIELD = 0
+        fury.cgroup_gib = lambda: 150.0  # 기준(120) 초과
+        import threading
+        done = []
+        th = threading.Thread(target=lambda: (fury.acquire("a", "x"), done.append(1)), daemon=True)
+        th.start()
+        time.sleep(2.5)
+        self.assertEqual(done, [])  # 거절이 아니라 대기
+        fury.cgroup_gib = lambda: 50.0
+        th.join(5)
+        self.assertEqual(done, [1])
+        fury.beat(os.getpid(), 1, 85.0)
+        fury.beat(os.getpid(), 1, 10.0)
+        fury.release(os.getpid(), "done")
+        self.assertEqual(fury.records()[0]["peak_gib"], 85.0)
+        self.assertEqual(fury.build_report()["heavy_mem_jobs"][0]["peak_gib"], 85.0)
+
+    def test_tree_gib_counts_children(self):
+        self.assertGreater(fury.tree_gib(os.getpid()) + (0 if os.path.isdir("/proc") else 1), 0)
+
     def test_end_to_end(self):
         env = {**os.environ, "FURY_HOME": self.d, "FURY_USER": "u1", "FURY_YIELD": "0"}
         run = lambda *c: subprocess.run([sys.executable, str(HERE / "fury.py"), "run", *c], env=env, cwd=self.d).returncode

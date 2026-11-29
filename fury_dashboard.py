@@ -33,6 +33,7 @@ h2{font-size:14px;margin:22px 0 6px;opacity:.7}
 <h2>사용자 (우선순위순, credit + = 혜택)</h2><table id=users></table>
 <h2>대기열</h2><div id=queue></div>
 <h2>오래 걸린 작업</h2><table id=slow></table>
+<h2>메모리 많이 쓴 작업</h2><table id=heavy></table>
 <div id=meta style="opacity:.6;font-size:12px;margin-top:14px"></div>
 <script>
 const $=s=>document.querySelector(s);
@@ -56,6 +57,7 @@ async function tick(){
   fill($('#users'),['순위','사용자','페널티(분)','credit(분)','독점(분)','경합(분)','회','알림'],
     s.users.map(u=>[u.priority_rank,u.user,u.penalty_min,(u.credit_min>0?'+':'')+u.credit_min,u.exclusive_min,u.contested_min,u.sessions,u.violations]));
   $('#queue').textContent=s.queue.length?s.queue.map((q,i)=>(i+1)+'. '+q.user+' '+q.cmd).join(' / '):'없음';
+  fill($('#heavy'),['GiB','사용자','시작','명령'],(s.heavy_mem_jobs||[]).map(j=>[j.peak_gib,j.user,j.start,j.cmd]));
   fill($('#slow'),['분','사용자','시작','종료','명령'],s.slow_jobs.map(j=>[j.min,j.user,j.start,j.reason,j.cmd]));
 }
 $('#info').onclick=()=>{const a=$('#about'),o=a.style.display!='block';a.style.display=o?'block':'none';$('#info').setAttribute('aria-expanded',o)};
