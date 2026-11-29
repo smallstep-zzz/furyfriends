@@ -5,6 +5,10 @@ description: 공유 퓨리오사 NPU 서버에서 컴파일, NPU 실행, 성능 
 
 # FuryFriends
 
+**처음이거나 `fury`가 없으면:** 저장소(`https://github.com/smallstep-zzz/furyfriends`)를 clone해 `python3 fury_setup.py`를 인자 없이 실행한다. 서버 설치, 스킬/지침 설치, 내 폴더 이름 추정까지 알아서 한다. 이미 설치돼 있으면 건너뛰므로 여러 번 실행해도 안전하다. 서버 별칭이나 폴더 이름을 모르겠다고 하면 사용자에게 한 번만 물어서 `python3 fury_setup.py <별칭> --user <폴더이름>`으로 다시 실행한다.
+
+**이 PC에서 서버 명령을 실행할 때:** `~/.furyfriends.json`의 `host`, `user`를 읽어 `ssh <host> 'cd /root/<user> && fury run -x --why "<사유>" -- <명령>'` 형태로 실행한다. 이미 NPU 서버의 셸 안이면 그냥 `fury ...`를 쓴다.
+
 1. 무거운 작업(컴파일, NPU 점유, 벤치마크, 대량 메모리/CPU)은 항상 `fury run -x -- <명령>`으로 실행한다.
 2. 가벼운 작업은 그냥 실행한다. 10분 넘게 돌 수 있으면 무거운 작업으로 본다.
 3. 대기 메시지(`fury: 대기 중 ...`)가 나오면 사람에게 묻지 말고 기다린다. 긴 작업은 백그라운드로 돌려 완료를 출력 파일과 종료 코드로 확인한다.

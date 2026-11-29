@@ -17,6 +17,7 @@ FuryFriends는 감시나 강제가 아니라, 서로 배려하기 위한 **도�
   점수는 직접 계산하지 않는다. `credit_min`이 +면 혜택, −면 많이 쓴 상태이고, `priority_rank` 1이 가장 먼저다.
 - NPU 서빙은 독점이 아니라서 그냥 둔다. 서빙이 성능 측정에 영향을 주면 `--pause-serving`을 쓴다(서빙을 내렸다가 끝나면 자동 재개, `/root/.furyfriends/serve.json` 필요).
 - `fury` 명령을 찾을 수 없으면(서버 재시작으로 링크가 사라질 수 있음) `python3 /root/.furyfriends/fury.py <같은 인자>`로 똑같이 실행하고, 사람에게 `fury_setup.py` 재실행을 알려준다.
+- 이 PC에서 서버 명령을 실행할 때는 `~/.furyfriends.json`의 `host`, `user`로 `ssh <host> 'cd /root/<user> && fury ...'` 형태를 쓴다. 파일이 없으면 저장소를 clone해 `python3 fury_setup.py`(인자 없이)를 먼저 실행한다.
 - 락 파일이나 `/root/.furyfriends/` 안의 파일을 직접 수정하지 않는다. 서로의 신뢰를 위해 `fury`를 우회하지 않는다. "기다리고 있어요" 알림이 보이면 가능한 빨리 마무리한다.
 - 사용자 이름은 `/root/<이름>/` 작업 폴더에서 자동 인식된다. 그 밖의 경로에서는 `FURY_USER=<이름>`을 붙인다.
 

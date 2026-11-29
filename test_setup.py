@@ -14,6 +14,11 @@ class T(unittest.TestCase):
         self.assertEqual(s.install_server(*args), "installed")
         self.assertTrue((Path(d) / "bin-fury").is_symlink())
 
+    def test_ssh_hosts_parse(self):
+        f = Path(tempfile.mkdtemp()) / "config"
+        f.write_text("Host *\n  User x\nHost furiosa-npu1 other\n  HostName h\nhost jump\n")
+        self.assertEqual(s.ssh_hosts(f), ["furiosa-npu1", "other", "jump"])
+
     def test_uninstall_and_remove_block(self):
         d = Path(tempfile.mkdtemp())
         args = ("local", str(d / ".furyfriends"), str(d / "bin-fury"))

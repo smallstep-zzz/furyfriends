@@ -12,13 +12,26 @@
 
 전체 규칙은 [RULES.md](RULES.md)를 보세요.
 
-## 처음 쓰는 사람 (5분)
+## 가장 쉬운 사용법: AI에게 주소만 주세요
+
+Claude Code, Codex 같은 AI에게 이렇게만 말하면 됩니다.
+
+> https://github.com/smallstep-zzz/furyfriends 를 설치해서 써줘
+
+**AI 에이전트용 안내 (사람은 건너뛰어도 됩니다):**
+1. 저장소를 clone한다: `git clone https://github.com/smallstep-zzz/furyfriends.git && cd furyfriends`
+2. `python3 fury_setup.py`를 **인자 없이** 실행한다. `~/.ssh/config`에서 NPU 서버 별칭을 찾고, 서버에 `fury`를 설치하고, `~/.claude`/`~/.codex`가 있으면 스킬/지침을 설치하고, 서버의 내 폴더 이름을 추정해 `~/.furyfriends.json`에 저장한다. 이미 설치돼 있으면 건너뛴다.
+3. 서버 별칭이나 내 폴더 이름을 못 찾았다고 나오면, 사용자에게 한 번만 물어 `python3 fury_setup.py <별칭> --user <폴더이름>`으로 다시 실행한다.
+4. 이후 무거운 작업은 `ssh <host> 'cd /root/<user> && fury run -x --why "<사유>" -- <명령>'`으로 실행한다. 자세한 규칙은 [AGENTS.md](AGENTS.md).
+
+## 직접 설치하는 사람 (5분)
 
 필요한 것: 내 PC에서 서버로 **SSH 키 로그인**(아래 `furiosa-npu1`은 예시이고, 각자 `~/.ssh/config`에 만든 Host 별칭을 그대로 쓰면 됩니다), 서버에 `python3`(3.8+), 내 PC에 `python3`.
 
 ```bash
 git clone https://github.com/smallstep-zzz/furyfriends.git && cd furyfriends
-python3 fury_setup.py furiosa-npu1 --claude-skill --codex
+python3 fury_setup.py        # 인자 없이 실행하면 서버 찾기, 스킬/지침 설치까지 자동
+# 직접 지정하려면: python3 fury_setup.py furiosa-npu1 --user <폴더이름> --claude-skill --codex
 ```
 
 - 서버에 `fury`를 설치합니다 (`/root/.furyfriends/fury.py`, `/usr/local/bin/fury`). cron은 쓰지 않습니다.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """FuryFriends 설치기 (내 PC에서 실행). 여러 번, 여러 명이 실행해도 중복 설치되지 않는다.
 
+  python3 fury_setup.py                                       # 인자 없이: 전부 자동 (서버 찾기, 스킬/지침 설치, 내 폴더 이름 추정)
   python3 fury_setup.py furiosa-npu1                       # 서버에 fury 설치/갱신
   python3 fury_setup.py furiosa-npu1 --claude-skill --codex # + 내 PC의 Claude Code 스킬, Codex 지침
   python3 fury_setup.py --agents-file ~/.openclaw/AGENTS.md    # 다른 AI 도구의 지침 파일에도 주입
@@ -8,10 +9,11 @@
 서버: 내용(sha256)이 같으면 건너뛰고, 심볼릭 링크도 이미 맞으면 그대로 둔다. (cron은 쓰지 않는다: 위반 감지는 fury 실행 시 자동)
 PC: 지침은 <!-- furyfriends:start/end --> 표시 구간만 교체하므로 기존 내용은 보존된다.
 """
-import argparse, hashlib, shlex, subprocess, sys
+import argparse, getpass, hashlib, json, re, shlex, subprocess, sys
 from pathlib import Path
 
 HERE = Path(__file__).parent
+CONF = Path("~/.furyfriends.json").expanduser()  # {"host": ..., "user": ...} AI 스킬과 대시보드가 읽는다
 BEGIN, END = "<!-- furyfriends:start -->", "<!-- furyfriends:end -->"
 
 
@@ -25,6 +27,31 @@ def sh(host, script, data=None, timeout=60):
     except subprocess.TimeoutExpired:
         return 124, "", f"시간 초과({timeout}초): SSH 응답이 없습니다"
     return r.returncode, r.stdout.decode().strip(), r.stderr.decode().strip()
+
+
+def conf():
+    try:
+        return json.loads(CONF.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def ssh_hosts(path="~/.ssh/config"):
+    """~/.ssh/config 의 Host 별칭 목록 (와일드카드 제외)."""
+    try:
+        lines = Path(path).expanduser().read_text().splitlines()
+    except OSError:
+        return []
+    return [h for l in lines if l.strip().lower().startswith("host ") for h in l.split()[1:] if not set(h) & set("*?!")]
+
+
+def guess_user(host):
+    """서버 /root 아래 폴더 중 내 로컬 계정명과 같은 것을 내 이름으로 추정. (추정값, 폴더 목록)"""
+    _, out, _ = sh(host, "ls -1 /root", timeout=30)
+    dirs = [d for d in out.split() if not d.startswith(".") and d != "lost+found"]
+    norm = lambda x: re.sub(r"[^a-z0-9]", "", x.lower())
+    hit = [d for d in dirs if norm(d) == norm(getpass.getuser())]
+    return (hit[0] if hit else None), dirs
 
 
 def explain(err, host):
@@ -143,6 +170,7 @@ def main():
     ap.add_argument("--link", default="/usr/local/bin/fury", help="서버의 fury 명령 위치")
     ap.add_argument("--claude-skill", action="store_true", help="~/.claude/skills/furyfriends 에 스킬 설치")
     ap.add_argument("--codex", action="store_true", help="~/.codex/AGENTS.md 에 지침 주입")
+    ap.add_argument("--user", help="서버에서 내 폴더 이름 (/root/<이름>). 생략하면 추정")
     ap.add_argument("--uninstall", action="store_true", help="설치한 것을 제거 (host/--claude-skill/--codex/--agents-file 로 대상 선택)")
     ap.add_argument("--purge", action="store_true", help="--uninstall 과 함께: 서버의 기록(log.jsonl)까지 삭제")
     ap.add_argument("--force", action="store_true", help="--uninstall 을 누가 독점 중이어도 실행")
@@ -157,8 +185,28 @@ def main():
         for path in files:
             remove_block(path)
         return
+    auto = not (a.host or a.claude_skill or a.codex or a.agents_file or a.user)
+    if auto:  # 인자 없이 실행: 있는 것만 알아서 설치
+        a.host = conf().get("host")
+        if not a.host:
+            cand = [h for h in ssh_hosts() if re.search(r"furiosa|npu", h, re.I)]
+            if len(cand) != 1:
+                sys.exit("NPU 서버의 SSH 별칭을 알려 주세요: python3 fury_setup.py <별칭>\n"
+                         + (f"~/.ssh/config 후보: {', '.join(cand or ssh_hosts()) or '없음'}"))
+            a.host = cand[0]
+        a.claude_skill, a.codex = Path("~/.claude").expanduser().is_dir(), Path("~/.codex").expanduser().is_dir()
     if a.host:
         install_server(a.host, a.remote_dir, a.link)
+        user, dirs = (a.user or conf().get("user")), None
+        if not user:
+            user, dirs = guess_user(a.host)
+        CONF.write_text(json.dumps({"host": a.host, "user": user}, ensure_ascii=False))
+        print(f"내 설정: host={a.host} user={user or '미정'} ({CONF})")
+        if not user:
+            print(f"  내 폴더 이름을 모르겠습니다. 서버 폴더: {', '.join(dirs or [])}\n  python3 fury_setup.py --user <내 폴더 이름> 으로 알려 주세요.")
+    elif a.user:
+        CONF.write_text(json.dumps({**conf(), "user": a.user}, ensure_ascii=False))
+        print(f"내 설정: user={a.user}")
     if a.claude_skill:
         install_skill("~/.claude/skills/furyfriends")
     agents = (HERE / "AGENTS.md").read_text()

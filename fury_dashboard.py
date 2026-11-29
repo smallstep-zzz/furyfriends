@@ -6,7 +6,7 @@ SSH로 `fury snapshot`(JSON)만 주기적으로 실행해 로컬 브라우저에
   python3 fury_dashboard.py furiosa-npu1 --interval 10
   python3 fury_dashboard.py local --cmd "python3 fury.py snapshot"   # 서버 자체에서 시험할 때
 """
-import argparse, json, subprocess, threading, time, webbrowser
+import argparse, json, os, subprocess, threading, time, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
@@ -98,12 +98,17 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("host", help="~/.ssh/config 의 Host 별칭 또는 user@host (또는 local)")
+    ap.add_argument("host", nargs="?", help="~/.ssh/config 의 Host 별칭 또는 user@host (또는 local). 생략하면 fury_setup.py 가 저장한 서버")
     ap.add_argument("--interval", type=float, default=5, help="조회 주기(초)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--cmd", default="fury snapshot", help="서버에서 실행할 명령")
     ap.add_argument("--no-open", action="store_true")
     a = ap.parse_args()
+    if not a.host:
+        try:
+            a.host = json.loads(open(os.path.expanduser("~/.furyfriends.json")).read())["host"]
+        except (OSError, ValueError, KeyError):
+            ap.error("서버를 알 수 없습니다. 먼저 python3 fury_setup.py 를 실행하거나 호스트를 지정하세요.")
     threading.Thread(target=poll, args=(a.host, a.cmd, a.interval), daemon=True).start()
     url = f"http://127.0.0.1:{a.port}"
     print(f"FuryFriends 대시보드: {url}  ({a.interval}초마다 {a.host} 조회, Ctrl-C로 종료)")
