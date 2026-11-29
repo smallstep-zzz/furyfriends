@@ -73,6 +73,12 @@ class T(unittest.TestCase):
         self.assertEqual(set(s["activity"]), {"compile", "serving"})
         self.assertEqual(len(s["hour_load"]), 24)
 
+    def test_flag_dedupes_within_30_min(self):
+        fury.flag("a", "x")
+        fury.flag("a", "x")
+        fury.flag("b", "x")
+        self.assertEqual([r["user"] for r in fury.records()], ["a", "b"])
+
     def test_auto_audit_runs_once_a_minute(self):
         fury.auto_audit()
         t = (Path(self.d) / "audit.stamp").stat().st_mtime

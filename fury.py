@@ -15,7 +15,7 @@ YIELD = float(os.environ.get("FURY_YIELD", 5))  # 독점 시작 전, 다른 요�
 LONG, LONG_W = 1800, 1.2  # 독점 30분 초과분은 페널티 1.2배
 QUICK_MAX = 5          # --quick 독점의 최대 분
 QUICK_PEN = 1800       # 페널티가 이 값(초) 이상이면 quick 우선권 없음(남용 방지)
-COMPILE_RE = r"furiosa-compiler|furiosa-llm\s+build|\bcompile\b"  # 환경변수 FURY_COMPILE_RE 로 변경
+COMPILE_RE = r"furiosa-compiler|furiosa-llm\s+build|compile"  # 환경변수 FURY_COMPILE_RE 로 변경
 SERVE_RE = r"furiosa-llm\s+serve|furiosa-serve|vllm|api_server"   # 환경변수 FURY_SERVE_RE 로 변경
 
 
@@ -403,6 +403,14 @@ def audit(a):
     return 0
 
 
+def flag(user, why):
+    """같은 사용자는 30분에 한 번만 위반 기록 (한 번의 감시에서 프로세스가 여러 개여도 1건)."""
+    with locked():
+        if any(r.get("kind") == "violation" and r["user"] == user and now() - r["end"] < 1800 for r in records()):
+            return
+        violation(user, why)
+
+
 def auto_audit():
     """cron 없이도 위반을 잡도록, fury 명령이 실행될 때 1분에 한 번만 audit 수행."""
     try:
@@ -419,7 +427,7 @@ def auto_audit():
 def do_audit():
     """fury 밖에서 도는 무거운 프로세스를 찾아 위반 기록. shortcut: ps의 pcpu는 평균값, Linux /proc 전용."""
     cpu, mem = float(os.environ.get("FURY_CPU", 400)), float(os.environ.get("FURY_MEM_GB", 16)) * 2**20
-    holder, recs = load()["holder"], records()
+    holder = load()["holder"]
     ps = subprocess.run(["ps", "-eo", "pid=,pcpu=,rss=,args="], capture_output=True, text=True).stdout
     for line in ps.splitlines():
         pid, c, rss, args = line.split(None, 3)
@@ -435,10 +443,7 @@ def do_audit():
             continue
         if not user or (holder and holder["user"] == user):
             continue
-        if any(r.get("kind") == "violation" and r["user"] == user and now() - r["end"] < 1800 for r in recs):
-            continue
-        with locked():
-            violation(user, f"fury 없이 무거운 프로세스 실행: {args[:80]}")
+        flag(user, f"fury 없이 무거운 프로세스 실행: {args[:80]}")
 
 
 def main(argv=None):
