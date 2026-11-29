@@ -31,7 +31,19 @@ const format = (s: Snap): string => {
   return `${dot} FuryFriends ${state}${queue}${act} · 시간대 ${s.congestion}${mine}`
 }
 
+const INSTALL = 'AI에게 "https://github.com/smallstep-zzz/furyfriends 를 설치해서 써줘"라고 하세요'
+
+// 사람이 할 일이 있으면 그 말로, 일시적인 문제면 자동 재시도 중이라고 알린다
+const explain = (msg: string): string =>
+  /HOST IDENTIFICATION|Host key verification/.test(msg) ? '서버 호스트 키가 바뀌었습니다. 서버 관리자에게 확인이 필요합니다'
+  : /Permission denied/.test(msg) ? 'SSH 키 로그인이 되지 않습니다'
+  : /timed out|refused|unreachable|resolve|banner|closed/i.test(msg) ? '서버에 연결할 수 없습니다 (네트워크/VPN/서버 상태). 자동으로 다시 시도합니다'
+  : /No such file|can't open|not found/.test(msg) ? `서버에 FuryFriends가 없습니다. ${INSTALL}`
+  : msg
+
 export const register: Register = on => {
+  let lastGood: { text: string; at: number } | null = null
+
   on('session.start', async ($, e, next) => {
     const started = await next(e)
 
@@ -39,23 +51,40 @@ export const register: Register = on => {
       const home = (await $.process.run(['printenv', 'HOME'])).stdout.trim()
 
       const poll = async () => {
+        const now = await $.clock.now()
         let text: string
         try {
-          const conf = JSON.parse(await $.fs.read(`${home}/.furyfriends.json`))
+          let conf: { host: string; user: string }
+          try {
+            conf = JSON.parse(await $.fs.read(`${home}/.furyfriends.json`))
+          } catch {
+            lastGood = null
+            await update($, row, () => ({ text: `🔌 FuryFriends: 아직 설정이 없습니다. ${INSTALL}` }))
+            return
+          }
           if (!SAFE.test(conf.host) || !SAFE.test(conf.user)) throw new Error('~/.furyfriends.json 값이 올바르지 않습니다')
+          // 서버 재시작으로 fury 링크가 사라졌으면 스스로 복구하고, 안 되면 fury.py 를 직접 실행
+          const remote =
+            `f=/root/.furyfriends/fury.py; [ -e /usr/local/bin/fury ] || ln -sf $f /usr/local/bin/fury 2>/dev/null; ` +
+            `cd /root/${conf.user} && (fury snapshot 2>/dev/null || python3 $f snapshot)`
           const r = await $.process.run(
             [
               'ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5',
               '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2',
               '-o', 'ControlMaster=auto', '-o', `ControlPath=${home}/.ssh/fury-%C`, '-o', 'ControlPersist=60',
-              conf.host, `cd /root/${conf.user} && fury snapshot`,
+              conf.host, remote,
             ],
-            { timeoutMs: 20000 },
+            { timeoutMs: 25000 },
           )
           if (r.exitCode !== 0) throw new Error(r.stderr.trim().split('\n').pop() || `ssh 종료코드 ${r.exitCode}`)
           text = format(JSON.parse(r.stdout))
+          lastGood = { text, at: now }
         } catch (err) {
-          text = `🔌 FuryFriends 조회 실패: ${err instanceof Error ? err.message : String(err)} (python3 fury_setup.py 를 먼저 실행하세요)`
+          const why = explain(err instanceof Error ? err.message : String(err))
+          // 일시적 장애에는 마지막 정상 상태를 흐리게 남겨 둔다 (10분까지)
+          text = lastGood && now - lastGood.at < 600000
+            ? `${lastGood.text} · ⚠ ${Math.round((now - lastGood.at) / 1000)}초 전 정보 (${why})`
+            : `🔌 FuryFriends: ${why}`
         }
         await update($, row, () => ({ text }))
       }
