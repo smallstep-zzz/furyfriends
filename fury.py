@@ -125,10 +125,19 @@ def whoami():
     return u
 
 
+def say(msg):
+    """작업이 도는 동안의 안내 출력. 터미널/SSH가 끊겨 stderr에 쓸 수 없어도(BrokenPipe, EIO) 작업을 멈추지 않는다.
+    버퍼를 거치지 않고 바로 쓴다: 실패한 출력이 버퍼에 남으면 종료할 때 다시 비우다 실패해 종료 코드가 120으로 바뀐다."""
+    try:
+        os.write(sys.stderr.fileno(), (msg + "\n").encode())
+    except (OSError, ValueError):
+        pass
+
+
 def violation(user, why):
     t = now()
     log({"kind": "violation", "user": user, "end": t, "weight": VIOLATION_SEC, "why": why})
-    print(f"fury: 참고 ({user}): {why}", file=sys.stderr)
+    say(f"fury: 참고 ({user}): {why}")
 
 
 def acquire(user, cmd, why="", quick=False):
@@ -188,6 +197,16 @@ def run(a):
     if not cmd:
         sys.exit("사용법: fury run [-x] -- <명령>")
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    job = {"started": False}
+
+    def on_hup(*_):
+        # 터미널을 닫거나 SSH가 끊기면(SIGHUP): 대기 중이면 예전처럼 대기를 취소하고, 작업이 시작됐으면 계속 돌린다.
+        # 예전에는 래퍼만 죽고 작업은 남았다가, 다른 사람의 fury 명령이 점유를 회수하며 그 작업을 SIGKILL 했다.
+        # 무시(SIG_IGN) 대신 처리기를 두면, 실행하는 명령(작업, serve.json 훅)에는 exec 때 기본 동작이 돌아간다.
+        if not job["started"]:
+            sys.exit(129)
+    if signal.getsignal(signal.SIGHUP) is not signal.SIG_IGN:  # nohup 등으로 이미 무시하도록 띄웠으면 그대로 둔다
+        signal.signal(signal.SIGHUP, on_hup)
     if (a.quick or a.pause_serving) and not a.exclusive:
         sys.exit("fury: --quick, --pause-serving 은 -x 와 함께 사용하세요.")
     sv = serve_cmds() if a.pause_serving else None
@@ -204,6 +223,7 @@ def run(a):
             elif activity()["serving"]:
                 print("fury: NPU 서빙이 켜져 있습니다. 측정에 영향이 있으면 --pause-serving 을 쓰세요.", file=sys.stderr)
         t0 = now()
+        job["started"] = True
         p = subprocess.Popen(cmd, start_new_session=True, env={**os.environ, "FURY_SESSION": "1"})
         if a.exclusive:
             beat(pid, p.pid)
@@ -220,8 +240,8 @@ def run(a):
                     break
                 if now() - t0 > max_s and now() - last_nudge > 60 and load()["queue"]:
                     last_nudge = now()
-                    print(f"fury: 예정 시간({max_s // 60}분)을 넘겼고 {len(load()['queue'])}명이 기다리고 있어요. "
-                          "마무리를 부탁드려요. (강제 종료하지 않습니다)", file=sys.stderr)
+                    say(f"fury: 예정 시간({max_s // 60}분)을 넘겼고 {len(load()['queue'])}명이 기다리고 있어요. "
+                        "마무리를 부탁드려요. (강제 종료하지 않습니다)")
             elif not flagged and now() - t0 > SHARED_MAX:
                 flagged = True
                 violation(user, f"{SHARED_MAX // 60}분 넘게 도는 작업이에요: {' '.join(cmd)[:60]} (무거운 작업이면 -x 를 쓰면 서로 편해요)")
@@ -239,7 +259,7 @@ def run(a):
         if a.exclusive:
             release(pid, reason)
     if reason != "done":
-        print(f"fury: 독점 종료({reason}).", file=sys.stderr)
+        say(f"fury: 독점 종료({reason}).")
     return rc
 
 

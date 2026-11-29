@@ -1,4 +1,4 @@
-import os, subprocess, sys, tempfile, time, unittest
+import os, signal, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 import fury
@@ -94,6 +94,76 @@ class T(unittest.TestCase):
         recs = fury.records()
         self.assertEqual([r["user"] for r in recs], ["u1", "u1"])
         self.assertIsNone(fury.load()["holder"])
+
+    # 시험이 go 파일을 만들 때까지 끝나지 않는 작업
+    GATED = ["sh", "-c", "while [ ! -e go ]; do sleep 0.1; done"]
+
+    def _wrapper(self, *args, **kw):
+        self.addCleanup(Path(self.d, "go").touch)  # 시험이 실패해도 남은 작업이 끝나게
+        env = {**os.environ, "FURY_HOME": self.d, "FURY_USER": "u1", "FURY_YIELD": "0"}
+        return subprocess.Popen([sys.executable, str(HERE / "fury.py"), "run", "-x", *args], env=env, cwd=self.d, **kw)
+
+    def _until(self, cond, what):
+        for _ in range(100):
+            if cond():
+                return
+            time.sleep(0.1)
+        self.fail(what)
+
+    def _job_started(self):
+        self._until(lambda: (fury.load()["holder"] or {}).get("pgid"), "작업이 시작되지 않음")
+
+    def _finish_job(self, w):
+        Path(self.d, "go").touch()
+        self.assertEqual(w.wait(timeout=15), 0)
+        self.assertEqual(fury.records()[0]["reason"], "done")
+
+    def test_hangup_keeps_running_job(self):
+        w = self._wrapper("--", *self.GATED)
+        self._job_started()
+        w.send_signal(signal.SIGHUP)  # 터미널을 닫거나 SSH가 끊긴 경우
+        time.sleep(0.5)
+        self.assertIsNone(w.poll())
+        self._finish_job(w)
+
+    def test_hangup_still_cancels_waiting_request(self):
+        with fury.locked():
+            fury.save({"holder": {"user": "other", "pid": os.getpid(), "beat": time.time() + 60, "t": time.time(), "cmd": "x"},
+                       "queue": []})
+        w = self._wrapper("--", "true")
+        self._until(lambda: fury.load()["queue"], "대기열에 들어가지 않음")
+        w.send_signal(signal.SIGHUP)
+        self.assertNotEqual(w.wait(timeout=10), 0)
+        self.assertEqual(fury.load()["queue"], [])
+        self.assertEqual(fury.records(), [])  # 작업은 시작되지 않았다
+
+    def test_nohup_waiting_request_survives_hangup(self):
+        with fury.locked():
+            fury.save({"holder": {"user": "other", "pid": os.getpid(), "beat": time.time() + 60, "t": time.time(), "cmd": "x"},
+                       "queue": []})
+        nohup = lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN)  # nohup fury run ... 과 같은 상태
+        w = self._wrapper("--", "true", preexec_fn=nohup)
+        self._until(lambda: fury.load()["queue"], "대기열에 들어가지 않음")
+        w.send_signal(signal.SIGHUP)
+        time.sleep(0.5)
+        self.assertIsNone(w.poll())
+        with fury.locked():
+            fury.save({"holder": None, "queue": fury.load()["queue"]})
+        self.assertEqual(w.wait(timeout=10), 0)
+
+    def test_closed_stderr_keeps_running_job(self):
+        r, wfd = os.pipe()
+        os.close(r)  # 안내를 받을 쪽이 없는 상태 (SSH 끊김)
+        w = self._wrapper("--max", "0", "--", *self.GATED, stderr=wfd)
+        os.close(wfd)
+        self._job_started()
+        with fury.locked():  # 대기자가 생기면 예정 시간(0분)을 넘긴 작업에 "마무리를 부탁드려요"를 출력한다
+            st = fury.load()
+            st["queue"] = [{"user": "other", "pid": os.getpid(), "beat": time.time() + 60, "t": time.time(), "cmd": "x"}]
+            fury.save(st)
+        time.sleep(fury.BEAT + 1.5)  # 하트비트 한 번 뒤에 안내 출력을 시도한다
+        self.assertIsNone(w.poll())
+        self._finish_job(w)
 
 
 if __name__ == "__main__":
