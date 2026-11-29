@@ -39,8 +39,8 @@ NPU 서버를 함께 쓰는 모두를 위한 규칙입니다. 터미널 작업 �
 
 - **웹 대시보드 (내 PC에서 실행):** NPU 서버에는 아무것도 띄우지 않습니다. 내 PC에서 `fury_dashboard.py`가 SSH로 서버의 `fury snapshot`(JSON을 출력하는 파이썬)을 5초마다 실행해 로컬 브라우저(`http://127.0.0.1:8765`)에 보여줍니다. **Claude/Codex 토큰은 전혀 쓰지 않습니다.** 서버에 이미 `fury`가 설치되어 있고 SSH 키 로그인이 되어 있으면 됩니다.
   ```bash
-  python3 fury_dashboard.py root@npu-server               # 5초마다
-  python3 fury_dashboard.py root@npu-server --interval 10  # 10초마다
+  python3 fury_dashboard.py furiosa-npu1               # 5초마다
+  python3 fury_dashboard.py furiosa-npu1 --interval 10  # 10초마다
   ```
   화면: 독점 중인 사람, 바로 사용 가능 여부, 시간대별 사용량(지금 시간대가 혼잡한지), 컴파일 진행 여부, NPU 서빙 여부, 대기열, 사용자 점수, 오래 걸린 작업. 하단에 마지막 갱신 시각과 SSH 오류가 표시됩니다. 연결이 끊겨도 마지막 데이터는 남아 있습니다. SSH 연결은 재사용(ControlPersist)되어 부담이 작습니다. 서버에서 JSON만 보고 싶으면 `fury snapshot`을 직접 실행하세요.
 - **Claude Code 상태줄:** 서버에서 Claude Code를 쓰는 경우, 서버의 `~/.claude/settings.json`에 아래를 넣으면 상태가 항상 보입니다. 쉘 명령만 실행하므로 토큰을 쓰지 않습니다.
@@ -99,18 +99,17 @@ fury report --days 1 --top 10
 ## 4. 위반과 페널티 (+30분어치)
 
 - `fury run`(공유 모드)으로 **10분 넘게** 실행: 위반
-- `fury` 없이 무거운 프로세스(CPU 400% 이상 또는 메모리 16GB 이상) 실행: 위반 (`fury audit`이 감지)
+- `fury` 없이 무거운 프로세스(CPU 400% 이상 또는 메모리 16GB 이상) 실행: 위반 (`fury audit`이 감지. cron 없이 `fury` 명령이 실행될 때 1분마다 자동 수행되고, 대시보드를 켜 두면 사실상 계속 수행됩니다)
 - 위반 1건은 독점 30분을 쓴 것과 같은 페널티이고, 마찬가지로 시간이 지나면 줄어듭니다.
 
 ## 5. 사용자 구분
 
 `/root/<이름>/` 아래에서 실행하면 `<이름>`이 사용자입니다. 그 밖의 위치에서는 `FURY_USER=<이름>`을 지정하세요.
 
-## 설치 (서버에서 한 번)
+## 설치 (수동, 보통은 fury_setup.py 사용)
 
 ```bash
 mkdir -p /root/.furyfriends && cp fury.py /root/.furyfriends/fury.py && ln -sf /root/.furyfriends/fury.py /usr/local/bin/fury && chmod +x /root/.furyfriends/fury.py
-(crontab -l 2>/dev/null; echo '* * * * * /usr/local/bin/fury audit') | crontab -
 ```
 
 기록은 `/root/.furyfriends/log.jsonl`에 쌓입니다. 누가, 언제, 얼마나, 경합 여부까지 들어 있습니다.

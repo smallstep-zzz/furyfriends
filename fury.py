@@ -399,7 +399,25 @@ def disk(a):
 
 
 def audit(a):
-    """fury 밖에서 도는 무거운 프로세스를 찾아 위반 기록. cron으로 1분마다 실행. shortcut: ps의 pcpu는 평균값, Linux /proc 전용."""
+    do_audit()
+    return 0
+
+
+def auto_audit():
+    """cron 없이도 위반을 잡도록, fury 명령이 실행될 때 1분에 한 번만 audit 수행."""
+    try:
+        with locked():
+            stamp = HOME / "audit.stamp"
+            if stamp.exists() and now() - stamp.stat().st_mtime < 60:
+                return
+            stamp.touch()
+        do_audit()
+    except Exception:  # 감시 실패가 본 명령을 막으면 안 된다
+        pass
+
+
+def do_audit():
+    """fury 밖에서 도는 무거운 프로세스를 찾아 위반 기록. shortcut: ps의 pcpu는 평균값, Linux /proc 전용."""
     cpu, mem = float(os.environ.get("FURY_CPU", 400)), float(os.environ.get("FURY_MEM_GB", 16)) * 2**20
     holder, recs = load()["holder"], records()
     ps = subprocess.run(["ps", "-eo", "pid=,pcpu=,rss=,args="], capture_output=True, text=True).stdout
@@ -421,7 +439,6 @@ def audit(a):
             continue
         with locked():
             violation(user, f"fury 없이 무거운 프로세스 실행: {args[:80]}")
-    return 0
 
 
 def main(argv=None):
@@ -448,6 +465,8 @@ def main(argv=None):
     p.add_argument("--top", type=int, default=5)
     p.add_argument("--json", action="store_true", help="AI가 읽기 좋은 JSON 출력")
     a = ap.parse_args(argv)
+    if a.c in ("run", "status", "brief", "snapshot"):
+        auto_audit()
     return {"run": run, "status": status, "disk": disk, "audit": audit, "report": report,
             "brief": brief, "usage": usage, "snapshot": snap}[a.c](a)
 

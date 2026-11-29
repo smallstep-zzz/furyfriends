@@ -73,6 +73,13 @@ class T(unittest.TestCase):
         self.assertEqual(set(s["activity"]), {"compile", "serving"})
         self.assertEqual(len(s["hour_load"]), 24)
 
+    def test_auto_audit_runs_once_a_minute(self):
+        fury.auto_audit()
+        t = (Path(self.d) / "audit.stamp").stat().st_mtime
+        time.sleep(0.05)
+        fury.auto_audit()
+        self.assertEqual((Path(self.d) / "audit.stamp").stat().st_mtime, t)
+
     def test_end_to_end(self):
         env = {**os.environ, "FURY_HOME": self.d, "FURY_USER": "u1", "FURY_YIELD": "0"}
         run = lambda *c: subprocess.run([sys.executable, str(HERE / "fury.py"), "run", *c], env=env, cwd=self.d).returncode

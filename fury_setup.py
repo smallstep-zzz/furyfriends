@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """FuryFriends 설치기 (내 PC에서 실행). 여러 번, 여러 명이 실행해도 중복 설치되지 않는다.
 
-  python3 fury_setup.py root@npu-server                       # 서버에 fury 설치/갱신
-  python3 fury_setup.py root@npu-server --claude-skill --codex # + 내 PC의 Claude Code 스킬, Codex 지침
+  python3 fury_setup.py furiosa-npu1                       # 서버에 fury 설치/갱신
+  python3 fury_setup.py furiosa-npu1 --claude-skill --codex # + 내 PC의 Claude Code 스킬, Codex 지침
   python3 fury_setup.py --agents-file ~/.openclaw/AGENTS.md    # 다른 AI 도구의 지침 파일에도 주입
 
-서버: 내용(sha256)이 같으면 건너뛰고, 심볼릭 링크와 cron(audit)은 이미 있으면 건드리지 않는다.
+서버: 내용(sha256)이 같으면 건너뛰고, 심볼릭 링크도 이미 맞으면 그대로 둔다. (cron은 쓰지 않는다: 위반 감지는 fury 실행 시 자동)
 PC: 지침은 <!-- furyfriends:start/end --> 표시 구간만 교체하므로 기존 내용은 보존된다.
 """
 import argparse, hashlib, shlex, subprocess, sys
@@ -21,7 +21,7 @@ def sh(host, script, data=None):
     return r.returncode, r.stdout.decode().strip(), r.stderr.decode().strip()
 
 
-def install_server(host, rdir, link, cron=True):
+def install_server(host, rdir, link):
     q, src = shlex.quote, (HERE / "fury.py").read_bytes()
     want, f = hashlib.sha256(src).hexdigest(), f"{rdir}/fury.py"
     rc, out, err = sh(host, "python3 -c 'import sys; print(sys.version_info >= (3, 8))'")
@@ -36,9 +36,6 @@ def install_server(host, rdir, link, cron=True):
     rc, _, err = sh(host, f"ln -sfn {q(f)} {q(link)}")
     if rc:
         sys.exit(f"링크 생성 실패({link}): {err}")
-    if cron:
-        line = f"* * * * * {link} audit"
-        sh(host, f"crontab -l 2>/dev/null | grep -qF {q(link + ' audit')} || {{ crontab -l 2>/dev/null; echo {q(line)}; }} | crontab -")
     _, ver, _ = sh(host, f"{q(link)} --version")
     _, sv, _ = sh(host, f"test -f {q(rdir)}/serve.json && echo yes")
     print(f"서버: {'설치/갱신됨' if changed else '이미 최신(변경 없음)'} - {ver}")
@@ -79,16 +76,15 @@ def install_skill(dest):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("host", nargs="?", help="예: root@npu-server (생략하면 서버 설치는 건너뜀)")
+    ap.add_argument("host", nargs="?", help="~/.ssh/config 의 Host 별칭 또는 user@host (생략하면 서버 설치는 건너뜀)")
     ap.add_argument("--remote-dir", default="/root/.furyfriends")
     ap.add_argument("--link", default="/usr/local/bin/fury", help="서버의 fury 명령 위치")
-    ap.add_argument("--no-cron", action="store_true", help="fury audit cron 등록 안 함")
     ap.add_argument("--claude-skill", action="store_true", help="~/.claude/skills/furyfriends 에 스킬 설치")
     ap.add_argument("--codex", action="store_true", help="~/.codex/AGENTS.md 에 지침 주입")
     ap.add_argument("--agents-file", action="append", default=[], help="지침을 주입할 파일(여러 번 가능)")
     a = ap.parse_args()
     if a.host:
-        install_server(a.host, a.remote_dir, a.link, not a.no_cron)
+        install_server(a.host, a.remote_dir, a.link)
     if a.claude_skill:
         install_skill("~/.claude/skills/furyfriends")
     agents = (HERE / "AGENTS.md").read_text()

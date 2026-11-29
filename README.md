@@ -12,14 +12,14 @@
 
 ## 처음 쓰는 사람 (5분)
 
-필요한 것: 내 PC에서 서버로 **SSH 키 로그인**, 서버에 `python3`(3.8+), 내 PC에 `python3`.
+필요한 것: 내 PC에서 서버로 **SSH 키 로그인**(아래 `furiosa-npu1`은 예시이고, 각자 `~/.ssh/config`에 만든 Host 별칭을 그대로 쓰면 됩니다), 서버에 `python3`(3.8+), 내 PC에 `python3`.
 
 ```bash
 git clone https://github.com/smallstep-zzz/furyfriends.git && cd furyfriends
-python3 fury_setup.py root@npu-server --claude-skill --codex
+python3 fury_setup.py furiosa-npu1 --claude-skill --codex
 ```
 
-- 서버에 `fury`를 설치합니다 (`/root/.furyfriends/fury.py`, `/usr/local/bin/fury`, 위반 감지 cron).
+- 서버에 `fury`를 설치합니다 (`/root/.furyfriends/fury.py`, `/usr/local/bin/fury`, ). 위반 감지는 cron 없이 `fury` 명령이 실행될 때 1분마다 자동으로 합니다.
 - `--claude-skill`은 내 PC의 Claude Code에 스킬을, `--codex`는 `~/.codex/AGENTS.md`에 지침을 넣습니다. 다른 도구(OpenClaw, Hermes 등)는 `--agents-file <지침 파일 경로>`를 쓰세요. 이미 있던 내용은 보존됩니다.
 - **이미 설치되어 있으면 건너뜁니다.** 누가 몇 번 실행해도 중복되지 않고, 내용이 달라졌을 때만 갱신합니다. 새 버전이 나오면 `git pull` 후 같은 명령을 다시 실행하면 됩니다.
 
@@ -37,7 +37,7 @@ SSH로 AI가 원격 실행하는 경우에는 작업 폴더가 `/root`이므로 
 ### 내 PC 대시보드 (AI 토큰 0)
 
 ```bash
-python3 fury_dashboard.py root@npu-server --interval 5
+python3 fury_dashboard.py furiosa-npu1 --interval 5
 ```
 
 ## AI 도구에 적용하는 방법

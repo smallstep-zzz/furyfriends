@@ -7,7 +7,7 @@ import fury_setup as s
 class T(unittest.TestCase):
     def test_server_install_is_idempotent(self):
         d = tempfile.mkdtemp()
-        args = ("local", f"{d}/home", f"{d}/bin-fury", False)
+        args = ("local", f"{d}/home", f"{d}/bin-fury")
         self.assertEqual(s.install_server(*args), "installed")
         self.assertEqual(s.install_server(*args), "unchanged")
         (Path(d) / "home/fury.py").write_text("old")  # 오래된 버전이면 갱신

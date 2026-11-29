@@ -2,8 +2,8 @@
 """FuryFriends 대시보드: 내 PC에서 실행한다. NPU 서버에는 아무것도 띄우지 않고,
 SSH로 `fury snapshot`(JSON)만 주기적으로 실행해 로컬 브라우저에 보여준다. AI 토큰을 쓰지 않는다.
 
-  python3 fury_dashboard.py root@npu-server            # 5초마다 조회, 브라우저 자동 열림
-  python3 fury_dashboard.py root@npu-server --interval 10
+  python3 fury_dashboard.py furiosa-npu1            # 5초마다 조회, 브라우저 자동 열림
+  python3 fury_dashboard.py furiosa-npu1 --interval 10
   python3 fury_dashboard.py local --cmd "python3 fury.py snapshot"   # 서버 자체에서 시험할 때
 """
 import argparse, json, subprocess, threading, time, webbrowser
@@ -94,7 +94,7 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("host", help="예: root@npu-server (또는 local)")
+    ap.add_argument("host", help="~/.ssh/config 의 Host 별칭 또는 user@host (또는 local)")
     ap.add_argument("--interval", type=float, default=5, help="조회 주기(초)")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--cmd", default="fury snapshot", help="서버에서 실행할 명령")
