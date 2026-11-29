@@ -1,7 +1,18 @@
 {
   "name": "furyfriends",
-  "owner": {"name": "FuryFriends contributors"},
+  "owner": {
+    "name": "FuryFriends contributors"
+  },
   "plugins": [
-    {"name": "furyfriends", "source": "./", "description": "공유 NPU 서버 순번제 규칙 스킬"}
+    {
+      "name": "furyfriends",
+      "source": "./",
+      "description": "공유 NPU 서버 순번제 규칙 스킬"
+    },
+    {
+      "name": "furyfriends-band",
+      "source": "./mod/furyfriends-band",
+      "description": "입력창 위에 NPU 서버 현황을 보여주는 상태 줄 (토큰 0)"
+    }
   ]
 }

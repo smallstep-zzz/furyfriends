@@ -1,0 +1,6 @@
+{
+  "name": "furyfriends-band",
+  "version": "0.1.0",
+  "description": "입력창 위에 공유 NPU 서버(FuryFriends) 상태를 항상 보여준다. 모델을 호출하지 않아 토큰을 쓰지 않는다.",
+  "types": "./types/index.d.ts"
+}

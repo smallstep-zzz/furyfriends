@@ -82,6 +82,16 @@ python3 fury_setup.py furiosa-npu1 --uninstall --purge                  # 서버
 
 플러그인은 스킬만 설치합니다. 서버 설치(`fury_setup.py`)는 별도로 한 번 필요합니다.
 
+### Claude 입력창 위에 상태 줄 표시 (선택, 토큰 0)
+
+Claude 입력창 바로 위에 `🟢 FuryFriends 바로 사용 가능 · 시간대 보통 · 나 1순위 credit +0분 ⓘ info` 같은 한 줄이 항상 표시됩니다. 모델을 호출하지 않고 10초마다 SSH로 서버를 읽기만 합니다.
+
+```text
+/plugin install furyfriends-band@furyfriends
+```
+
+먼저 `python3 fury_setup.py`로 서버 설치와 `~/.furyfriends.json` 저장이 끝나 있어야 합니다.
+
 ## 개발
 
 ```bash
