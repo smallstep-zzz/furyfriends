@@ -1,0 +1,7 @@
+{
+  "name": "furyfriends",
+  "owner": {"name": "FuryFriends contributors"},
+  "plugins": [
+    {"name": "furyfriends", "source": "./", "description": "공유 NPU 서버 순번제 규칙 스킬"}
+  ]
+}

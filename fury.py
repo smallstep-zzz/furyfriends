@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+"""FuryFriends: NPU 서버 공유 조정기. 상태는 $FURY_HOME(기본 /root/.furyfriends)에만 둔다. 표준 라이브러리만 사용."""
+import argparse, contextlib, fcntl, json, os, re, shutil, signal, subprocess, sys, time
+from pathlib import Path
+
+HOME = Path(os.environ.get("FURY_HOME", "/root/.furyfriends"))
+ROOT = os.environ.get("FURY_ROOT", "/root")  # 사용자 = /root/<이름>/ 의 <이름>
+HALF_LIFE = 3 * 3600   # 페널티 반감기(초)
+UNCONTESTED_W = 0.25   # 경합 없던 시간의 가중치
+VIOLATION_SEC = 1800   # 규칙 위반 1건 = 독점 30분어치 페널티
+STALE = 30             # 하트비트가 이 시간(초) 끊기면 점유 회수
+BEAT = 5
+SHARED_MAX = 600       # 공유(가벼운) 실행이 이보다 길면 위반
+YIELD = float(os.environ.get("FURY_YIELD", 5))  # 독점 시작 전, 다른 요청이 오는지 기다려 주는 시간(초)
+LONG, LONG_W = 1800, 1.2  # 독점 30분 초과분은 페널티 1.2배
+QUICK_MAX = 5          # --quick 독점의 최대 분
+QUICK_PEN = 1800       # 페널티가 이 값(초) 이상이면 quick 우선권 없음(남용 방지)
+COMPILE_RE = r"furiosa-compiler|furiosa-llm\s+build|\bcompile\b"  # 환경변수 FURY_COMPILE_RE 로 변경
+SERVE_RE = r"furiosa-llm\s+serve|furiosa-serve|vllm|api_server"   # 환경변수 FURY_SERVE_RE 로 변경
+
+
+def now():
+    return time.time()
+
+
+@contextlib.contextmanager
+def locked():
+    HOME.mkdir(parents=True, exist_ok=True)
+    with open(HOME / "lock", "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def load():
+    try:
+        return json.loads((HOME / "state.json").read_text())
+    except (OSError, ValueError):
+        return {"holder": None, "queue": []}
+
+
+def save(st):
+    tmp = HOME / "state.tmp"
+    tmp.write_text(json.dumps(st))
+    os.replace(tmp, HOME / "state.json")
+
+
+def log(rec):
+    with open(HOME / "log.jsonl", "a") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def records():
+    try:
+        with open(HOME / "log.jsonl") as f:
+            return [json.loads(l) for l in f if l.strip()]
+    except OSError:
+        return []
+
+
+def alive(e):
+    if now() - e["beat"] > STALE:
+        return False
+    try:
+        os.kill(e["pid"], 0)
+        return True
+    except OSError:
+        return False
+
+
+def score(user, recs=None, t=None):
+    """최근 독점/위반 가중시간의 지수감쇠 합(초). 낮을수록 우선."""
+    t = t or now()
+    recs = records() if recs is None else recs
+    return sum(r["weight"] * 0.5 ** ((t - r["end"]) / HALF_LIFE) for r in recs if r["user"] == user and "weight" in r)
+
+
+def finish(st, reason):
+    h, t = st["holder"], now()
+    st["holder"] = None
+    dur = t - h["t"]
+    cont = t - h["cs"] if h.get("cs") else 0
+    mult = (min(dur, LONG) + LONG_W * max(dur - LONG, 0)) / dur if dur else 1
+    log({"kind": "exclusive", "user": h["user"], "start": h["t"], "end": t, "dur": round(dur),
+         "contested": round(cont), "weight": round((cont + (dur - cont) * UNCONTESTED_W) * mult),
+         "cmd": h["cmd"], "why": h.get("why", ""), "reason": reason})
+    if reason == "stale" and h.get("pgid"):  # 래퍼가 죽었는데 자식이 남아 있으면 정리
+        try:
+            os.killpg(h["pgid"], signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def tick(st):
+    """죽은 점유/대기 정리 + 경합 시작 시각 기록."""
+    if st["holder"] and not alive(st["holder"]):
+        finish(st, "stale")
+    st["queue"] = [q for q in st["queue"] if alive(q)]
+    h = st["holder"]
+    if h and st["queue"] and not h.get("cs"):
+        h["cs"] = now()
+
+
+def pick(st, recs=None):
+    """다음 순번: quick 요청(페널티 낮을 때) 먼저, 그다음 페널티 낮은 사람, 동점이면 먼저 온 사람."""
+    recs = records() if recs is None else recs
+
+    def key(x):
+        s = score(x["user"], recs)
+        return (not (x.get("quick") and s < QUICK_PEN), s, x["t"])
+    return min(st["queue"], key=key)
+
+
+def user_of(path):
+    try:
+        rel = os.path.relpath(os.path.realpath(path), ROOT).split(os.sep)
+    except ValueError:
+        return None
+    return rel[0] if rel[0] not in ("", ".", "..") and not rel[0].startswith(".") else None
+
+
+def whoami():
+    u = user_of(os.getcwd()) or os.environ.get("FURY_USER")
+    if not u:
+        sys.exit(f"fury: 사용자를 알 수 없습니다. {ROOT}/<이름>/ 아래에서 실행하거나 FURY_USER=<이름> 을 지정하세요.")
+    return u
+
+
+def violation(user, why):
+    t = now()
+    log({"kind": "violation", "user": user, "end": t, "weight": VIOLATION_SEC, "why": why})
+    print(f"fury: 규칙 위반 기록 ({user}): {why}", file=sys.stderr)
+
+
+def acquire(user, cmd, why="", quick=False):
+    """독점 요청. 내 차례가 돼도 YIELD초 동안 더 급한 요청(quick/더 낮은 페널티)이 오는지 기다린 뒤 시작한다."""
+    me = {"user": user, "pid": os.getpid(), "beat": now(), "t": now(), "cmd": cmd, "why": why, "quick": quick}
+    n = 0
+    while True:
+        with locked():
+            st = load()
+            tick(st)
+            me["beat"] = now()
+            st["queue"] = [x for x in st["queue"] if x["pid"] != me["pid"]] + [me]
+            if st["holder"] is None and pick(st)["pid"] == me["pid"]:
+                me.setdefault("ready", now())
+                if quick or now() - me["ready"] >= YIELD:
+                    st["queue"] = [x for x in st["queue"] if x["pid"] != me["pid"]]
+                    me["t"] = now()
+                    st["holder"] = me
+                    tick(st)
+                    save(st)
+                    return
+            else:
+                me.pop("ready", None)
+            save(st)
+            h, ahead = st["holder"], len(st["queue"])
+        if n % 15 == 0:
+            who = f"{h['user']}가 사용 중" if h else "순번 확인 중"
+            print(f"fury: 대기 중 ({who}, 대기열 {ahead}명). 끝나면 자동으로 시작합니다.", file=sys.stderr)
+        n += 1
+        time.sleep(1)
+
+
+def beat(pid, pgid):
+    with locked():
+        st = load()
+        h = st["holder"]
+        if not h or h["pid"] != pid:
+            return False
+        h["beat"], h["pgid"] = now(), pgid
+        tick(st)
+        save(st)
+        return True
+
+
+def release(pid, reason):
+    with locked():
+        st = load()
+        st["queue"] = [x for x in st["queue"] if x["pid"] != pid]
+        if st["holder"] and st["holder"]["pid"] == pid:
+            finish(st, reason)
+        save(st)
+
+
+def run(a):
+    user = whoami()
+    cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
+    if not cmd:
+        sys.exit("사용법: fury run [-x] -- <명령>")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    if (a.quick or a.pause_serving) and not a.exclusive:
+        sys.exit("fury: --quick, --pause-serving 은 -x 와 함께 사용하세요.")
+    sv = serve_cmds() if a.pause_serving else None
+    if a.pause_serving and not sv:
+        sys.exit(f'fury: {HOME}/serve.json 이 필요합니다. 예: {{"stop": "systemctl stop my-serve", "start": "systemctl start my-serve"}}')
+    max_s = min(a.max, QUICK_MAX) * 60 if a.quick else a.max * 60
+    pid, p, reason, rc, paused = os.getpid(), None, "done", 0, False
+    try:
+        if a.exclusive:
+            acquire(user, " ".join(cmd), a.why, a.quick)
+            if sv:
+                subprocess.run(sv["stop"], shell=True)
+                paused = True
+            elif activity()["serving"]:
+                print("fury: NPU 서빙이 켜져 있습니다. 측정에 영향이 있으면 --pause-serving 을 쓰세요.", file=sys.stderr)
+        t0 = now()
+        p = subprocess.Popen(cmd, start_new_session=True, env={**os.environ, "FURY_SESSION": "1"})
+        if a.exclusive:
+            beat(pid, p.pid)
+        flagged = False
+        while True:
+            try:
+                rc = p.wait(timeout=BEAT)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            if a.exclusive:
+                if not beat(pid, p.pid):
+                    reason, rc = "revoked", 124
+                    break
+                if now() - t0 > max_s:
+                    reason, rc = "timeout", 124
+                    break
+            elif not flagged and now() - t0 > SHARED_MAX:
+                flagged = True
+                violation(user, f"공유 실행이 {SHARED_MAX // 60}분 초과: {' '.join(cmd)[:80]} (무거운 작업은 -x 사용)")
+    except BaseException:
+        reason = "interrupted"
+        raise
+    finally:
+        if p and p.poll() is None:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        if paused:  # 서빙 재개는 점유를 반환하기 전에 해서, 다음 사용자와 NPU가 겹치지 않게 한다
+            subprocess.run(sv["start"], shell=True)
+        if a.exclusive:
+            release(pid, reason)
+    if reason != "done":
+        print(f"fury: 독점 종료({reason}).", file=sys.stderr)
+    return rc
+
+
+def status(a):
+    with locked():
+        st = load()
+        tick(st)
+        save(st)
+    recs = records()
+    h = st["holder"]
+    print(f"독점 중: {h['user']} ({round(now() - h['t'])}초, {h['cmd'][:60]})" if h else "독점 중: 없음 (바로 -x 사용 가능)")
+    for i, q in enumerate(sorted(st["queue"], key=lambda x: (score(x["user"], recs), x["t"])), 1):
+        print(f"대기 {i}: {q['user']} ({q['cmd'][:60]})")
+    print("페널티(분, 낮을수록 우선):")
+    for u in sorted({r["user"] for r in recs} | {q["user"] for q in st["queue"]}, key=lambda u: score(u, recs)):
+        print(f"  {u}: {score(u, recs) / 60:.1f}")
+    return 0
+
+
+def build_report(days=7, top=5):
+    """사용 현황을 dict로 계산. 점수 계산은 모두 여기서 하므로 AI는 결과만 읽으면 된다."""
+    t, recs = now(), records()
+    since = t - days * 86400
+    ex = [r for r in recs if r.get("kind") == "exclusive" and r["end"] >= since]
+    vio = [r for r in recs if r.get("kind") == "violation" and r["end"] >= since]
+    st = load()
+    users = sorted({r["user"] for r in recs} | {q["user"] for q in st["queue"]})
+    pen = {u: score(u, recs, t) for u in users}
+    avg = sum(pen.values()) / len(pen) if pen else 0
+    order = sorted(users, key=lambda u: pen[u])
+    m = lambda s: round(s / 60, 1)
+    rows = []
+    for u in order:
+        mine = [r for r in ex if r["user"] == u]
+        rows.append({"user": u, "priority_rank": order.index(u) + 1, "penalty_min": m(pen[u]),
+                     "credit_min": m(avg - pen[u]),  # +면 평균보다 덜 써서 혜택(우선권), -면 평균보다 많이 씀
+                     "exclusive_min": m(sum(r["dur"] for r in mine)), "contested_min": m(sum(r["contested"] for r in mine)),
+                     "sessions": len(mine), "violations": sum(v["user"] == u for v in vio),
+                     "longest_min": m(max((r["dur"] for r in mine), default=0))})
+    key = lambda c: " ".join(os.path.basename(x) for x in c.split()[:2])
+    groups = {}
+    for r in ex:
+        groups.setdefault(key(r["cmd"]), []).append(r)
+    by_cmd = sorted(({"cmd": k, "count": len(v), "total_min": m(sum(r["dur"] for r in v)), "avg_min": m(sum(r["dur"] for r in v) / len(v)),
+                      "max_min": m(max(r["dur"] for r in v)), "users": sorted({r["user"] for r in v})} for k, v in groups.items()),
+                    key=lambda g: -g["total_min"])
+    slow = [{"user": r["user"], "cmd": r["cmd"][:100], "min": m(r["dur"]), "contested_min": m(r["contested"]),
+             "reason": r["reason"], "start": time.strftime("%m-%d %H:%M", time.localtime(r["start"]))}
+            for r in sorted(ex, key=lambda r: -r["dur"])[:top]]
+    h = st["holder"]
+    return {"days": days, "me": user_of(os.getcwd()) or os.environ.get("FURY_USER"),
+            "holder": {"user": h["user"], "cmd": h["cmd"][:100], "min": m(t - h["t"])} if h else None,
+            "queue": [{"user": q["user"], "cmd": q["cmd"][:100]} for q in sorted(st["queue"], key=lambda x: (pen.get(x["user"], 0), x["t"]))],
+            "users": rows, "slow_jobs": slow, "by_command": by_cmd[:top]}
+
+
+def report(a):
+    r = build_report(a.days, a.top)
+    if a.json:
+        print(json.dumps(r, ensure_ascii=False, indent=1))
+        return 0
+    h = r["holder"]
+    print(f"[최근 {a.days}일] 독점 중: {h['user'] + ' ' + str(h['min']) + '분 ' + h['cmd'] if h else '없음'} / 대기 {len(r['queue'])}명")
+    print("사용자별 (우선순위순; credit +는 혜택, -는 평균보다 많이 씀)")
+    for u in r["users"]:
+        me = " <- 나" if u["user"] == r["me"] else ""
+        print(f"  {u['priority_rank']}. {u['user']}: 페널티 {u['penalty_min']}분, credit {u['credit_min']:+}분, 독점 {u['exclusive_min']}분"
+              f"(경합 {u['contested_min']}분), {u['sessions']}회, 위반 {u['violations']}회, 최장 {u['longest_min']}분{me}")
+    print("오래 걸린 작업")
+    for s in r["slow_jobs"]:
+        print(f"  {s['min']}분 {s['user']} {s['start']} [{s['reason']}] {s['cmd']}")
+    print("명령별 누적")
+    for g in r["by_command"]:
+        print(f"  {g['cmd']}: {g['count']}회, 합 {g['total_min']}분, 평균 {g['avg_min']}분, 최장 {g['max_min']}분 ({', '.join(g['users'])})")
+    return 0
+
+
+def serve_cmds():
+    """HOME/serve.json {"stop": "...", "start": "..."} : 서빙을 잠시 내리고 다시 올리는 명령."""
+    try:
+        c = json.loads((HOME / "serve.json").read_text())
+        return c if c.get("stop") and c.get("start") else None
+    except (OSError, ValueError):
+        return None
+
+
+def activity():
+    """지금 컴파일/NPU 서빙 프로세스가 도는지 ps로 확인."""
+    out = subprocess.run(["ps", "-eo", "args="], capture_output=True, text=True).stdout
+    hit = lambda rx: bool(re.search(os.environ.get(rx, globals()[rx[5:]]), out))
+    return {"compile": hit("FURY_COMPILE_RE"), "serving": hit("FURY_SERVE_RE")}
+
+
+def hour_load(recs, days=14):
+    """시간대(0~23시)별 독점 사용 초. shortcut: 정시 경계는 UTC 기준으로 자르므로 30분 단위 시간대 서버면 약간 어긋남."""
+    h, since = [0.0] * 24, now() - days * 86400
+    for r in recs:
+        if r.get("kind") != "exclusive" or r["end"] < since:
+            continue
+        s = r["start"]
+        while s < r["end"]:
+            nxt = min(r["end"], s - s % 3600 + 3600)
+            h[time.localtime(s).tm_hour] += nxt - s
+            s = nxt
+    return h
+
+
+def snapshot():
+    r = build_report()
+    hl = hour_load(records())
+    cur, avg = time.localtime().tm_hour, sum(hl) / 24
+    ratio = hl[cur] / avg if avg else 0
+    r.update(free=r["holder"] is None and not r["queue"], activity=activity(), hour=cur,
+             hour_load=[round(x / 60, 1) for x in hl], congestion="자료부족" if sum(hl) < 3600 else "혼잡" if ratio >= 1.5 else "한산" if ratio < 0.5 else "보통")
+    return r
+
+
+def brief(a):
+    """토큰을 아끼는 한 줄 요약. -s 는 Claude Code 상태줄용 초단문."""
+    s = snapshot()
+    h, q, act = s["holder"], len(s["queue"]), s["activity"]
+    if a.short:
+        head = "🟢FURY free" if s["free"] else f"🔴FURY {h['user']} {h['min']:.0f}m q{q}" if h else f"🟡FURY q{q}"
+        print(head + (" ⚙" if act["compile"] else "") + (" 🌐" if act["serving"] else ""))
+        return 0
+    me = next((u for u in s["users"] if u["user"] == s["me"]), None)
+    state = "FREE" if s["free"] else f"BUSY {h['user']} {h['min']:.0f}분 대기{q}명" if h else f"대기{q}명"
+    yn = lambda b: "예" if b else "아니오"
+    print(f"{state} | 시간대 {s['congestion']} | 컴파일 {yn(act['compile'])} 서빙 {yn(act['serving'])}"
+          + (f" | 나({me['user']}) 순위{me['priority_rank']} credit{me['credit_min']:+}분" if me else ""))
+    return 0
+
+
+def usage(a):
+    """누가 얼마나 썼는지 한 줄씩. --user 로 한 명만."""
+    for u in build_report(a.days)["users"]:
+        if not a.user or u["user"] == a.user:
+            print(f"{u['user']} 독점{u['exclusive_min']}분(경합{u['contested_min']}분) {u['sessions']}회 위반{u['violations']} "
+                  f"페널티{u['penalty_min']}분 credit{u['credit_min']:+}분")
+    return 0
+
+
+def snap(a):
+    """대시보드가 SSH로 호출하는 JSON 출력. AI 토큰과 무관."""
+    print(json.dumps(snapshot(), ensure_ascii=False))
+    return 0
+
+
+def disk(a):
+    u = shutil.disk_usage(ROOT)
+    print(f"df 표시: 전체 {u.total / 2**40:.2f}TB, 사용 {u.used / 2**40:.2f}TB, 여유 {u.free / 2**40:.2f}TB")
+    print("※ 가상화 환경이면 실제 사용 가능 용량은 이보다 훨씬 작을 수 있습니다. 폴더별 실사용:")
+    for d in sorted(Path(ROOT).iterdir()):
+        if d.is_dir() and not d.name.startswith("."):
+            r = subprocess.run(["du", "-sk", str(d)], capture_output=True, text=True)
+            print(f"  {d.name}: {int(r.stdout.split()[0]) / 2**20:.1f}GB" if r.stdout else f"  {d.name}: ?")
+    return 0
+
+
+def audit(a):
+    """fury 밖에서 도는 무거운 프로세스를 찾아 위반 기록. cron으로 1분마다 실행. shortcut: ps의 pcpu는 평균값, Linux /proc 전용."""
+    cpu, mem = float(os.environ.get("FURY_CPU", 400)), float(os.environ.get("FURY_MEM_GB", 16)) * 2**20
+    holder, recs = load()["holder"], records()
+    ps = subprocess.run(["ps", "-eo", "pid=,pcpu=,rss=,args="], capture_output=True, text=True).stdout
+    for line in ps.splitlines():
+        pid, c, rss, args = line.split(None, 3)
+        if float(c) < cpu and float(rss) < mem:
+            continue
+        if re.search(os.environ.get("FURY_SERVE_RE", SERVE_RE), args):
+            continue  # 팀 프로젝트용 NPU 서빙은 독점이 아니므로 위반 대상이 아니다
+        try:
+            if b"FURY_SESSION=1" in Path(f"/proc/{pid}/environ").read_bytes():
+                continue
+            user = user_of(os.readlink(f"/proc/{pid}/cwd"))
+        except OSError:
+            continue
+        if not user or (holder and holder["user"] == user):
+            continue
+        if any(r.get("kind") == "violation" and r["user"] == user and now() - r["end"] < 1800 for r in recs):
+            continue
+        with locked():
+            violation(user, f"fury 없이 무거운 프로세스 실행: {args[:80]}")
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="fury")
+    ap.add_argument("--version", action="version", version="fury 0.2.0")
+    sub = ap.add_subparsers(dest="c", required=True)
+    r = sub.add_parser("run")
+    r.add_argument("-x", "--exclusive", action="store_true", help="독점 모드 (컴파일, 성능측정, NPU 점유)")
+    r.add_argument("--max", type=int, default=180, help="독점 최대 분(초과 시 강제 종료)")
+    r.add_argument("-q", "--quick", action="store_true", help=f"짧은 독점(최대 {QUICK_MAX}분). 5초 양보 없이, 페널티가 낮으면 먼저 처리")
+    r.add_argument("--why", default="", help="독점 사유(성능측정, 컴파일 등)")
+    r.add_argument("--pause-serving", action="store_true", help="독점 동안 서빙을 내리고 끝나면 다시 올림 (serve.json 필요)")
+    r.add_argument("cmd", nargs=argparse.REMAINDER)
+    b = sub.add_parser("brief", help="한 줄 요약(토큰 절약)")
+    b.add_argument("-s", "--short", action="store_true", help="상태줄용 초단문")
+    u = sub.add_parser("usage", help="누가 얼마나 썼는지 한 줄씩")
+    u.add_argument("--days", type=int, default=7)
+    u.add_argument("--user")
+    sub.add_parser("snapshot", help="현황 전체를 JSON으로 (fury_dashboard.py 가 사용)")
+    for n in ("status", "disk", "audit"):
+        sub.add_parser(n)
+    p = sub.add_parser("report", help="사용자별 사용량/점수, 오래 걸린 작업")
+    p.add_argument("--days", type=int, default=7)
+    p.add_argument("--top", type=int, default=5)
+    p.add_argument("--json", action="store_true", help="AI가 읽기 좋은 JSON 출력")
+    a = ap.parse_args(argv)
+    return {"run": run, "status": status, "disk": disk, "audit": audit, "report": report,
+            "brief": brief, "usage": usage, "snapshot": snap}[a.c](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

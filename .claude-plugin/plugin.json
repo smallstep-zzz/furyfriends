@@ -1,0 +1,5 @@
+{
+  "name": "furyfriends",
+  "description": "공유 퓨리오사 NPU 서버에서 무거운 작업을 순번제로 실행하도록 AI 에이전트에게 규칙을 알려주는 스킬",
+  "version": "0.2.0"
+}

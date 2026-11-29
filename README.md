@@ -1,0 +1,64 @@
+# FuryFriends
+
+여러 명이 한 대의 퓨리오사 NPU 서버를 같이 쓸 때, **무거운 작업(컴파일, NPU 점유, 성능 측정)만 순번제**로 돌려 서로 막히지 않게 하는 도구입니다. 가벼운 터미널 작업은 그대로 자유롭게 합니다.
+
+- 독점으로 쓴 시간이 페널티가 되고, 페널티가 낮은 사람이 먼저 갑니다. 페널티는 시간이 지나면 줄어들어서 아무도 하루 종일 막히지 않습니다.
+- 한가한 시간에 쓴 독점은 페널티가 25%, 30분 초과분은 1.2배입니다.
+- 명령이 끝나거나 서버가 재시작되면 점유가 자동으로 풀립니다. AI가 끝난 걸 몰라도 됩니다.
+- Claude Code, Codex 등 AI 도구가 규칙을 읽고 스스로 `fury`를 쓰도록 지침/스킬을 제공합니다.
+- 서버에 상주하는 프로세스가 없습니다. 상태는 `/root/.furyfriends/`의 파일뿐이고, 대시보드는 내 PC에서 SSH로 조회합니다.
+
+전체 규칙은 [RULES.md](RULES.md)를 보세요.
+
+## 처음 쓰는 사람 (5분)
+
+필요한 것: 내 PC에서 서버로 **SSH 키 로그인**, 서버에 `python3`(3.8+), 내 PC에 `python3`.
+
+```bash
+git clone https://github.com/smallstep-zzz/furyfriends.git && cd furyfriends
+python3 fury_setup.py root@npu-server --claude-skill --codex
+```
+
+- 서버에 `fury`를 설치합니다 (`/root/.furyfriends/fury.py`, `/usr/local/bin/fury`, 위반 감지 cron).
+- `--claude-skill`은 내 PC의 Claude Code에 스킬을, `--codex`는 `~/.codex/AGENTS.md`에 지침을 넣습니다. 다른 도구(OpenClaw, Hermes 등)는 `--agents-file <지침 파일 경로>`를 쓰세요. 이미 있던 내용은 보존됩니다.
+- **이미 설치되어 있으면 건너뜁니다.** 누가 몇 번 실행해도 중복되지 않고, 내용이 달라졌을 때만 갱신합니다. 새 버전이 나오면 `git pull` 후 같은 명령을 다시 실행하면 됩니다.
+
+### 서버에서 쓰는 법
+
+```bash
+cd /root/<내이름>                                   # 폴더 이름이 곧 사용자 이름
+fury run -x --why "컴파일" -- furiosa-llm build ...  # 무거운 작업: 순번 대기 후 자동 시작, 끝나면 자동 반환
+fury brief                                          # 한 줄 현황
+fury usage --user <이름>                             # 누가 얼마나 썼는지
+```
+
+SSH로 AI가 원격 실행하는 경우에는 작업 폴더가 `/root`이므로 `ssh server 'cd /root/<내이름> && fury run -x -- ...'`처럼 폴더를 지정하거나 `FURY_USER=<내이름>`을 붙이세요.
+
+### 내 PC 대시보드 (AI 토큰 0)
+
+```bash
+python3 fury_dashboard.py root@npu-server --interval 5
+```
+
+## AI 도구에 적용하는 방법
+
+| 도구 | 방법 |
+|---|---|
+| Claude Code (스킬) | `fury_setup.py --claude-skill`, 또는 플러그인으로 설치 (아래) |
+| Codex 등 `AGENTS.md`를 읽는 도구 | `fury_setup.py --codex` 또는 `--agents-file` |
+| 프로젝트 단위로 강제하고 싶을 때 | 프로젝트의 `AGENTS.md`/`CLAUDE.md`에 [AGENTS.md](AGENTS.md) 내용을 복사 |
+
+### Claude Code 플러그인으로 설치
+
+```text
+/plugin marketplace add smallstep-zzz/furyfriends
+/plugin install furyfriends@furyfriends
+```
+
+플러그인은 스킬만 설치합니다. 서버 설치(`fury_setup.py`)는 별도로 한 번 필요합니다.
+
+## 개발
+
+```bash
+python3 -m unittest
+```
