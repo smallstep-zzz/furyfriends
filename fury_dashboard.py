@@ -53,7 +53,7 @@ async function tick(){
     el('span','지금 시간대: '+s.congestion,'badge '+(s.congestion=='혼잡'?'hot':s.congestion=='한산'?'cool':'')));
   const mx=Math.max(1,...s.hour_load);$('#bars').replaceChildren(...s.hour_load.map((v,i)=>{
     const d=el('div',null,i==s.hour?'cur':'');d.style.height=(v/mx*100)+'%';d.title=i+'시: '+v+'분';return d}));
-  fill($('#users'),['순위','사용자','페널티(분)','credit(분)','독점(분)','경합(분)','회','위반'],
+  fill($('#users'),['순위','사용자','페널티(분)','credit(분)','독점(분)','경합(분)','회','알림'],
     s.users.map(u=>[u.priority_rank,u.user,u.penalty_min,(u.credit_min>0?'+':'')+u.credit_min,u.exclusive_min,u.contested_min,u.sessions,u.violations]));
   $('#queue').textContent=s.queue.length?s.queue.map((q,i)=>(i+1)+'. '+q.user+' '+q.cmd).join(' / '):'없음';
   fill($('#slow'),['분','사용자','시작','종료','명령'],s.slow_jobs.map(j=>[j.min,j.user,j.start,j.reason,j.cmd]));

@@ -7,10 +7,10 @@ HOME = Path(os.environ.get("FURY_HOME", "/root/.furyfriends"))
 ROOT = os.environ.get("FURY_ROOT", "/root")  # 사용자 = /root/<이름>/ 의 <이름>
 HALF_LIFE = 3 * 3600   # 페널티 반감기(초)
 UNCONTESTED_W = 0.25   # 경합 없던 시간의 가중치
-VIOLATION_SEC = 1800   # 규칙 위반 1건 = 독점 30분어치 페널티
+VIOLATION_SEC = float(os.environ.get("FURY_VIOLATION_SEC", 0))  # 배려 알림 1건의 페널티(초). 기본 0 = 기록만 (신뢰 기반)
 STALE = 30             # 하트비트가 이 시간(초) 끊기면 점유 회수
 BEAT = 5
-SHARED_MAX = 600       # 공유(가벼운) 실행이 이보다 길면 위반
+SHARED_MAX = 600       # 공유(가벼운) 실행이 이보다 길면 알림
 YIELD = float(os.environ.get("FURY_YIELD", 5))  # 독점 시작 전, 다른 요청이 오는지 기다려 주는 시간(초)
 LONG, LONG_W = 1800, 1.2  # 독점 30분 초과분은 페널티 1.2배
 QUICK_MAX = 5          # --quick 독점의 최대 분
@@ -128,7 +128,7 @@ def whoami():
 def violation(user, why):
     t = now()
     log({"kind": "violation", "user": user, "end": t, "weight": VIOLATION_SEC, "why": why})
-    print(f"fury: 규칙 위반 기록 ({user}): {why}", file=sys.stderr)
+    print(f"fury: 참고 ({user}): {why}", file=sys.stderr)
 
 
 def acquire(user, cmd, why="", quick=False):
@@ -207,7 +207,7 @@ def run(a):
         p = subprocess.Popen(cmd, start_new_session=True, env={**os.environ, "FURY_SESSION": "1"})
         if a.exclusive:
             beat(pid, p.pid)
-        flagged = False
+        flagged, last_nudge = False, 0
         while True:
             try:
                 rc = p.wait(timeout=BEAT)
@@ -218,12 +218,13 @@ def run(a):
                 if not beat(pid, p.pid):
                     reason, rc = "revoked", 124
                     break
-                if now() - t0 > max_s:
-                    reason, rc = "timeout", 124
-                    break
+                if now() - t0 > max_s and now() - last_nudge > 60 and load()["queue"]:
+                    last_nudge = now()
+                    print(f"fury: 예정 시간({max_s // 60}분)을 넘겼고 {len(load()['queue'])}명이 기다리고 있어요. "
+                          "마무리를 부탁드려요. (강제 종료하지 않습니다)", file=sys.stderr)
             elif not flagged and now() - t0 > SHARED_MAX:
                 flagged = True
-                violation(user, f"공유 실행이 {SHARED_MAX // 60}분 초과: {' '.join(cmd)[:80]} (무거운 작업은 -x 사용)")
+                violation(user, f"{SHARED_MAX // 60}분 넘게 도는 작업이에요: {' '.join(cmd)[:60]} (무거운 작업이면 -x 를 쓰면 서로 편해요)")
     except BaseException:
         reason = "interrupted"
         raise
@@ -306,7 +307,7 @@ def report(a):
     for u in r["users"]:
         me = " <- 나" if u["user"] == r["me"] else ""
         print(f"  {u['priority_rank']}. {u['user']}: 페널티 {u['penalty_min']}분, credit {u['credit_min']:+}분, 독점 {u['exclusive_min']}분"
-              f"(경합 {u['contested_min']}분), {u['sessions']}회, 위반 {u['violations']}회, 최장 {u['longest_min']}분{me}")
+              f"(경합 {u['contested_min']}분), {u['sessions']}회, 알림 {u['violations']}회, 최장 {u['longest_min']}분{me}")
     print("오래 걸린 작업")
     for s in r["slow_jobs"]:
         print(f"  {s['min']}분 {s['user']} {s['start']} [{s['reason']}] {s['cmd']}")
@@ -376,7 +377,7 @@ def usage(a):
     """누가 얼마나 썼는지 한 줄씩. --user 로 한 명만."""
     for u in build_report(a.days)["users"]:
         if not a.user or u["user"] == a.user:
-            print(f"{u['user']} 독점{u['exclusive_min']}분(경합{u['contested_min']}분) {u['sessions']}회 위반{u['violations']} "
+            print(f"{u['user']} 독점{u['exclusive_min']}분(경합{u['contested_min']}분) {u['sessions']}회 알림{u['violations']} "
                   f"페널티{u['penalty_min']}분 credit{u['credit_min']:+}분")
     return 0
 
@@ -404,7 +405,7 @@ def audit(a):
 
 
 def flag(user, why):
-    """같은 사용자는 30분에 한 번만 위반 기록 (한 번의 감시에서 프로세스가 여러 개여도 1건)."""
+    """같은 사용자는 30분에 한 번만 알림 기록 (한 번의 감시에서 프로세스가 여러 개여도 1건)."""
     with locked():
         if any(r.get("kind") == "violation" and r["user"] == user and now() - r["end"] < 1800 for r in records()):
             return
@@ -412,7 +413,7 @@ def flag(user, why):
 
 
 def auto_audit():
-    """cron 없이도 위반을 잡도록, fury 명령이 실행될 때 1분에 한 번만 audit 수행."""
+    """cron 없이도 알림을 남기도록, fury 명령이 실행될 때 1분에 한 번만 audit 수행."""
     try:
         with locked():
             stamp = HOME / "audit.stamp"
@@ -425,7 +426,7 @@ def auto_audit():
 
 
 def do_audit():
-    """fury 밖에서 도는 무거운 프로세스를 찾아 위반 기록. shortcut: ps의 pcpu는 평균값, Linux /proc 전용."""
+    """fury 밖에서 도는 무거운 프로세스를 찾아 알림 기록. shortcut: ps의 pcpu는 평균값, Linux /proc 전용."""
     cpu, mem = float(os.environ.get("FURY_CPU", 400)), float(os.environ.get("FURY_MEM_GB", 16)) * 2**20
     holder = load()["holder"]
     ps = subprocess.run(["ps", "-eo", "pid=,pcpu=,rss=,args="], capture_output=True, text=True).stdout
@@ -443,7 +444,7 @@ def do_audit():
             continue
         if not user or (holder and holder["user"] == user):
             continue
-        flag(user, f"fury 없이 무거운 프로세스 실행: {args[:80]}")
+        flag(user, f"fury 없이 무거운 작업이 돌고 있는 것 같아요: {args[:80]}")
 
 
 def main(argv=None):
@@ -452,7 +453,7 @@ def main(argv=None):
     sub = ap.add_subparsers(dest="c", required=True)
     r = sub.add_parser("run")
     r.add_argument("-x", "--exclusive", action="store_true", help="독점 모드 (컴파일, 성능측정, NPU 점유)")
-    r.add_argument("--max", type=int, default=180, help="독점 최대 분(초과 시 강제 종료)")
+    r.add_argument("--max", type=int, default=180, help="독점 예정 시간(분). 넘기고 대기자가 있으면 알림만 하고 강제 종료는 하지 않음")
     r.add_argument("-q", "--quick", action="store_true", help=f"짧은 독점(최대 {QUICK_MAX}분). 5초 양보 없이, 페널티가 낮으면 먼저 처리")
     r.add_argument("--why", default="", help="독점 사유(성능측정, 컴파일 등)")
     r.add_argument("--pause-serving", action="store_true", help="독점 동안 서빙을 내리고 끝나면 다시 올림 (serve.json 필요)")

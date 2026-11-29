@@ -8,6 +8,8 @@
 - Claude Code, Codex 등 AI 도구가 규칙을 읽고 스스로 `fury`를 쓰도록 지침/스킬을 제공합니다.
 - 서버에 상주하는 프로세스가 없습니다. 상태는 `/root/.furyfriends/`의 파일뿐이고, 대시보드는 내 PC에서 SSH로 조회합니다.
 
+감시나 강제가 아니라 **상호 신뢰와 배려를 위한 도움 장치**입니다. 아무것도 막거나 끊지 않고, 순서와 사용 기록을 정리해 줄 뿐입니다.
+
 전체 규칙은 [RULES.md](RULES.md)를 보세요.
 
 ## 처음 쓰는 사람 (5분)
@@ -19,7 +21,7 @@ git clone https://github.com/smallstep-zzz/furyfriends.git && cd furyfriends
 python3 fury_setup.py furiosa-npu1 --claude-skill --codex
 ```
 
-- 서버에 `fury`를 설치합니다 (`/root/.furyfriends/fury.py`, `/usr/local/bin/fury`, ). 위반 감지는 cron 없이 `fury` 명령이 실행될 때 1분마다 자동으로 합니다.
+- 서버에 `fury`를 설치합니다 (`/root/.furyfriends/fury.py`, `/usr/local/bin/fury`). cron은 쓰지 않습니다.
 - `--claude-skill`은 내 PC의 Claude Code에 스킬을, `--codex`는 `~/.codex/AGENTS.md`에 지침을 넣습니다. 다른 도구(OpenClaw, Hermes 등)는 `--agents-file <지침 파일 경로>`를 쓰세요. 이미 있던 내용은 보존됩니다.
 - **이미 설치되어 있으면 건너뜁니다.** 누가 몇 번 실행해도 중복되지 않고, 내용이 달라졌을 때만 갱신합니다. 새 버전이 나오면 `git pull` 후 같은 명령을 다시 실행하면 됩니다.
 
