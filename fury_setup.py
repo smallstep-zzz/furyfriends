@@ -57,9 +57,53 @@ def install_server(host, rdir, link):
     _, ver, _ = sh(host, f"{q(link)} --version")
     _, sv, _ = sh(host, f"test -f {q(rdir)}/serve.json && echo yes")
     print(f"서버: {'설치/갱신됨' if changed else '이미 최신(변경 없음)'} - {ver}")
+    print("  서버가 재시작되면 /usr/local/bin 링크가 사라질 수 있습니다. 그때는 이 명령을 다시 실행하세요.")
     if sv != "yes":
         print(f"  참고: NPU 서빙을 일시중지하려면 {rdir}/serve.json 이 필요합니다 (RULES.md 2-4).")
     return "installed" if changed else "unchanged"
+
+
+def uninstall_server(host, rdir, link, purge=False, force=False):
+    """fury 링크와 fury.py 제거. --purge 면 기록(log.jsonl 등)까지 폴더째 삭제. 누가 독점 중이면 --force 없이는 거부."""
+    q = shlex.quote
+    rc, held, _ = sh(host, f"grep -qs '\"holder\": {{' {q(rdir)}/state.json && echo held")
+    if held == "held" and not force:
+        sys.exit("누군가 독점 사용 중입니다. 끝난 뒤 다시 실행하거나 --force 를 쓰세요.")
+    rc, _, err = sh(host, f"rm -f {q(link)} {q(rdir)}/fury.py {q(rdir)}/fury.py.*")
+    if rc:
+        sys.exit(f"제거 실패: {explain(err, host)}")
+    if purge:
+        if Path(rdir).name != ".furyfriends":
+            sys.exit("--purge 는 이름이 .furyfriends 인 폴더에만 허용됩니다.")
+        sh(host, f"rm -rf {q(rdir)}")
+    print(f"서버: 제거됨 ({'기록까지 삭제' if purge else '기록은 ' + rdir + ' 에 보존'})")
+
+
+def remove_block(path):
+    p = Path(path).expanduser()
+    old = p.read_text() if p.exists() else ""
+    if BEGIN not in old or END not in old:
+        print(f"지침: {p} 제거할 것 없음")
+        return False
+    a, b = old.index(BEGIN), old.index(END) + len(END)
+    new = (old[:a].rstrip("\n") + "\n" + old[b:].lstrip("\n")).strip("\n")
+    p.write_text(new + "\n" if new else "")
+    print(f"지침: {p} 에서 FuryFriends 구간 제거됨")
+    return True
+
+
+def remove_skill(dest):
+    d = Path(dest).expanduser()
+    if not (d / "SKILL.md").exists():
+        print(f"스킬: {d} 제거할 것 없음")
+        return False
+    (d / "SKILL.md").unlink()
+    try:
+        d.rmdir()
+    except OSError:
+        pass
+    print(f"스킬: {d} 제거됨")
+    return True
 
 
 def inject(path, text):
@@ -99,14 +143,26 @@ def main():
     ap.add_argument("--link", default="/usr/local/bin/fury", help="서버의 fury 명령 위치")
     ap.add_argument("--claude-skill", action="store_true", help="~/.claude/skills/furyfriends 에 스킬 설치")
     ap.add_argument("--codex", action="store_true", help="~/.codex/AGENTS.md 에 지침 주입")
+    ap.add_argument("--uninstall", action="store_true", help="설치한 것을 제거 (host/--claude-skill/--codex/--agents-file 로 대상 선택)")
+    ap.add_argument("--purge", action="store_true", help="--uninstall 과 함께: 서버의 기록(log.jsonl)까지 삭제")
+    ap.add_argument("--force", action="store_true", help="--uninstall 을 누가 독점 중이어도 실행")
     ap.add_argument("--agents-file", action="append", default=[], help="지침을 주입할 파일(여러 번 가능)")
     a = ap.parse_args()
+    files = a.agents_file + (["~/.codex/AGENTS.md"] if a.codex else [])
+    if a.uninstall:
+        if a.host:
+            uninstall_server(a.host, a.remote_dir, a.link, a.purge, a.force)
+        if a.claude_skill:
+            remove_skill("~/.claude/skills/furyfriends")
+        for path in files:
+            remove_block(path)
+        return
     if a.host:
         install_server(a.host, a.remote_dir, a.link)
     if a.claude_skill:
         install_skill("~/.claude/skills/furyfriends")
     agents = (HERE / "AGENTS.md").read_text()
-    for path in a.agents_file + (["~/.codex/AGENTS.md"] if a.codex else []):
+    for path in files:
         inject(path, agents)
     if not (a.host or a.claude_skill or a.codex or a.agents_file):
         ap.print_help()

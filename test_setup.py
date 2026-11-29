@@ -14,6 +14,28 @@ class T(unittest.TestCase):
         self.assertEqual(s.install_server(*args), "installed")
         self.assertTrue((Path(d) / "bin-fury").is_symlink())
 
+    def test_uninstall_and_remove_block(self):
+        d = Path(tempfile.mkdtemp())
+        args = ("local", str(d / ".furyfriends"), str(d / "bin-fury"))
+        s.install_server(*args)
+        s.uninstall_server(*args)
+        self.assertFalse((d / "bin-fury").exists() or (d / ".furyfriends/fury.py").exists())
+        s.uninstall_server(*args, purge=True)  # 두 번 실행해도 안전
+        self.assertFalse((d / ".furyfriends").exists())
+        f = d / "AGENTS.md"
+        f.write_text("# 내 지침\n")
+        s.inject(f, "v1")
+        self.assertTrue(s.remove_block(f))
+        self.assertFalse(s.remove_block(f))
+        self.assertEqual(f.read_text().strip(), "# 내 지침")
+
+    def test_uninstall_refuses_while_held(self):
+        d = Path(tempfile.mkdtemp())
+        (d / ".furyfriends").mkdir()
+        (d / ".furyfriends/state.json").write_text('{"holder": {"user": "a"}, "queue": []}')
+        with self.assertRaises(SystemExit):
+            s.uninstall_server("local", str(d / ".furyfriends"), str(d / "l"))
+
     def test_ssh_hang_times_out_and_errors_are_explained(self):
         rc, _, err = s.sh("local", "sleep 5", timeout=1)
         self.assertEqual(rc, 124)

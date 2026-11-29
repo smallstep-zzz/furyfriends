@@ -40,6 +40,16 @@ SSH로 AI가 원격 실행하는 경우에는 작업 폴더가 `/root`이므로 
 python3 fury_dashboard.py furiosa-npu1 --interval 5
 ```
 
+### 제거 / 문제 해결
+
+```bash
+python3 fury_setup.py furiosa-npu1 --uninstall --claude-skill --codex   # 서버 fury + 내 PC 스킬/지침 제거 (기록은 보존)
+python3 fury_setup.py furiosa-npu1 --uninstall --purge                  # 서버 기록(log.jsonl)까지 삭제
+```
+
+- 누가 독점 사용 중이면 제거가 거부됩니다 (`--force`로 강행).
+- 서버가 재시작되면 `/usr/local/bin/fury` 링크가 사라질 수 있습니다. `fury_setup.py`를 다시 실행하면 복구됩니다. 그 사이에는 `python3 /root/.furyfriends/fury.py ...`로 실행하면 됩니다. 기록은 `/root/.furyfriends`(영구 디스크)에 남습니다.
+
 ## AI 도구에 적용하는 방법
 
 | 도구 | 방법 |

@@ -14,6 +14,7 @@
   3. `fury report --json`: 오래 걸린 작업(`slow_jobs`), 명령별 시간(`by_command`)까지 필요할 때
   점수는 직접 계산하지 않는다. `credit_min`이 +면 혜택, −면 많이 쓴 상태이고, `priority_rank` 1이 가장 먼저다.
 - NPU 서빙은 독점이 아니라서 그냥 둔다. 서빙이 성능 측정에 영향을 주면 `--pause-serving`을 쓴다(서빙을 내렸다가 끝나면 자동 재개, `/root/.furyfriends/serve.json` 필요).
+- `fury` 명령을 찾을 수 없으면(서버 재시작으로 링크가 사라질 수 있음) `python3 /root/.furyfriends/fury.py <같은 인자>`로 똑같이 실행하고, 사람에게 `fury_setup.py` 재실행을 알려준다.
 - 락 파일이나 `/root/.furyfriends/` 안의 파일을 직접 수정하지 않는다. 우회하면 위반으로 기록되어 페널티가 붙는다.
 - 사용자 이름은 `/root/<이름>/` 작업 폴더에서 자동 인식된다. 그 밖의 경로에서는 `FURY_USER=<이름>`을 붙인다.
 
