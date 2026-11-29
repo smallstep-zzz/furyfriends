@@ -15,10 +15,28 @@ HERE = Path(__file__).parent
 BEGIN, END = "<!-- furyfriends:start -->", "<!-- furyfriends:end -->"
 
 
-def sh(host, script, data=None):
-    argv = ["sh", "-c", script] if host == "local" else ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, script]
-    r = subprocess.run(argv, input=data, capture_output=True)
+def sh(host, script, data=None, timeout=60):
+    """원격(또는 local) 쉘 실행. SSH가 멈춰도 timeout 후 (124, "", 사유)를 돌려준다."""
+    argv = ["sh", "-c", script] if host == "local" else [
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", host, script]
+    try:
+        r = subprocess.run(argv, capture_output=True, timeout=timeout,
+                           **({"input": data} if data is not None else {"stdin": subprocess.DEVNULL}))
+    except subprocess.TimeoutExpired:
+        return 124, "", f"시간 초과({timeout}초): SSH 응답이 없습니다"
     return r.returncode, r.stdout.decode().strip(), r.stderr.decode().strip()
+
+
+def explain(err, host):
+    """SSH 오류를 사람이 할 일로 풀어 쓴다."""
+    if "HOST IDENTIFICATION HAS CHANGED" in err or "Host key verification failed" in err:
+        return (f"서버의 SSH 호스트 키가 바뀌었습니다. 서버가 재설치된 것인지 관리자에게 확인한 뒤, 맞다면 "
+                f"`ssh-keygen -R <호스트>` 로 옛 키를 지우고 `ssh {host}` 로 한 번 접속해 새 키를 수락하세요. (자동으로 우회하지 않습니다)")
+    if "Permission denied" in err:
+        return f"SSH 키 로그인이 되지 않습니다. `ssh {host}` 가 비밀번호 없이 접속되는지 확인하세요."
+    if "시간 초과" in err or "timed out" in err or "refused" in err:
+        return f"서버에 연결할 수 없습니다 ({err.splitlines()[-1] if err else ''}). 네트워크/VPN/서버 상태를 확인하세요."
+    return err
 
 
 def install_server(host, rdir, link):
@@ -26,13 +44,13 @@ def install_server(host, rdir, link):
     want, f = hashlib.sha256(src).hexdigest(), f"{rdir}/fury.py"
     rc, out, err = sh(host, "python3 -c 'import sys; print(sys.version_info >= (3, 8))'")
     if out != "True":
-        sys.exit(f"서버에 python3 (3.8 이상)가 필요하거나 SSH 접속에 실패했습니다: {err or out}")
+        sys.exit(f"서버 확인 실패: {explain(err, host) or 'python3 (3.8 이상)가 필요합니다'}")
     _, cur, _ = sh(host, f"( sha256sum {q(f)} || shasum -a 256 {q(f)} ) 2>/dev/null | cut -d' ' -f1")
     changed = cur != want
     if changed:  # 임시 파일에 쓰고 mv 하므로 동시에 설치해도 깨지지 않는다
-        rc, _, err = sh(host, f"mkdir -p {q(rdir)} && cat > {q(f)}.$$ && chmod 755 {q(f)}.$$ && mv {q(f)}.$$ {q(f)}", src)
+        rc, _, err = sh(host, f"mkdir -p {q(rdir)} && cat > {q(f)}.$$ && chmod 755 {q(f)}.$$ && mv {q(f)}.$$ {q(f)}", src, timeout=120)
         if rc:
-            sys.exit(f"업로드 실패: {err}")
+            sys.exit(f"업로드 실패: {explain(err, host)}")
     rc, _, err = sh(host, f"ln -sfn {q(f)} {q(link)}")
     if rc:
         sys.exit(f"링크 생성 실패({link}): {err}")

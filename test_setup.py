@@ -14,6 +14,13 @@ class T(unittest.TestCase):
         self.assertEqual(s.install_server(*args), "installed")
         self.assertTrue((Path(d) / "bin-fury").is_symlink())
 
+    def test_ssh_hang_times_out_and_errors_are_explained(self):
+        rc, _, err = s.sh("local", "sleep 5", timeout=1)
+        self.assertEqual(rc, 124)
+        self.assertIn("시간 초과", err)
+        self.assertIn("호스트 키", s.explain("WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!", "h"))
+        self.assertIn("키 로그인", s.explain("root@h: Permission denied (publickey).", "h"))
+
     def test_inject_keeps_user_content_and_does_not_duplicate(self):
         f = Path(tempfile.mkdtemp()) / "AGENTS.md"
         f.write_text("# 내 지침\n내용\n")

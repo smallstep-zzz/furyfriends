@@ -63,13 +63,13 @@ state = {"data": None, "updated": 0, "error": "첫 조회 중..."}
 
 def poll(host, cmd, interval):
     argv = cmd.split() if host == "local" else [
-        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ControlMaster=auto",
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o", "ControlMaster=auto",
         "-o", "ControlPath=~/.ssh/fury-%C", "-o", "ControlPersist=60", host, cmd]
     while True:
         try:
-            r = subprocess.run(argv, capture_output=True, text=True, timeout=20)
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
             if r.returncode:
-                raise RuntimeError(r.stderr.strip()[-200:] or f"종료코드 {r.returncode}")
+                raise RuntimeError((r.stderr.strip().splitlines() or [f"종료코드 {r.returncode}"])[-1])
             state.update(data=json.loads(r.stdout), updated=time.time(), error=None)
         except Exception as e:  # 실패해도 마지막 데이터는 유지하고 오류만 표시
             state["error"] = str(e)[:200]
