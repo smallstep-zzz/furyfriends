@@ -50,9 +50,10 @@ export const register: Register = on => {
     void (async () => {
       const home = (await $.process.run(['printenv', 'HOME'])).stdout.trim()
 
-      const poll = async () => {
+      const poll = async (): Promise<boolean> => {
         const now = await $.clock.now()
         let text: string
+        let ok = false
         try {
           let conf: { host: string; user: string }
           try {
@@ -60,7 +61,7 @@ export const register: Register = on => {
           } catch {
             lastGood = null
             await update($, row, () => ({ text: `🔌 FuryFriends: 아직 설정이 없습니다. ${INSTALL}` }))
-            return
+            return false
           }
           if (!SAFE.test(conf.host) || !SAFE.test(conf.user)) throw new Error('~/.furyfriends.json 값이 올바르지 않습니다')
           // 서버 재시작으로 fury 링크가 사라졌으면 스스로 복구하고, 안 되면 fury.py 를 직접 실행
@@ -79,6 +80,7 @@ export const register: Register = on => {
           if (r.exitCode !== 0) throw new Error(r.stderr.trim().split('\n').pop() || `ssh 종료코드 ${r.exitCode}`)
           text = format(JSON.parse(r.stdout))
           lastGood = { text, at: now }
+          ok = true
         } catch (err) {
           const why = explain(err instanceof Error ? err.message : String(err))
           // 일시적 장애에는 마지막 정상 상태를 흐리게 남겨 둔다 (10분까지)
@@ -87,10 +89,16 @@ export const register: Register = on => {
             : `🔌 FuryFriends: ${why}`
         }
         await update($, row, () => ({ text }))
+        return ok
       }
 
-      await poll()
-      $.clock.every(EVERY_MS, () => void poll())
+      // 겹치지 않게 한 번에 하나씩, 실패하면 간격을 늘려(최대 2분) 서버와 내 작업에 부담을 주지 않는다
+      let fails = 0
+      const loop = async () => {
+        fails = (await poll()) ? 0 : fails + 1
+        $.clock.after(fails === 0 ? EVERY_MS : Math.min(EVERY_MS * 2 ** fails, 120000), () => void loop())
+      }
+      await loop()
     })()
 
     return started
