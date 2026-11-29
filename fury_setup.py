@@ -36,13 +36,26 @@ def conf():
         return {}
 
 
-def ssh_hosts(path="~/.ssh/config"):
-    """~/.ssh/config 의 Host 별칭 목록 (와일드카드 제외)."""
+def ssh_hosts(path="~/.ssh/config", depth=0):
+    """ssh config 의 Host 별칭 목록 (와일드카드 제외, Include 따라감)."""
     try:
         lines = Path(path).expanduser().read_text().splitlines()
     except OSError:
         return []
-    return [h for l in lines if l.strip().lower().startswith("host ") for h in l.split()[1:] if not set(h) & set("*?!")]
+    out = []
+    for l in lines:
+        w = l.split()
+        if not w:
+            continue
+        if w[0].lower() == "host":
+            out += [h for h in w[1:] if not set(h) & set("*?!")]
+        elif w[0].lower() == "include" and depth < 3:
+            for pat in w[1:]:
+                base = Path(pat).expanduser()
+                base = base if base.is_absolute() else Path("~/.ssh").expanduser() / base
+                for f in sorted(base.parent.glob(base.name)):
+                    out += ssh_hosts(f, depth + 1)
+    return out
 
 
 def guess_user(host):

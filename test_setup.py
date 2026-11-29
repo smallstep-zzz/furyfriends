@@ -18,6 +18,9 @@ class T(unittest.TestCase):
         f = Path(tempfile.mkdtemp()) / "config"
         f.write_text("Host *\n  User x\nHost furiosa-npu1 other\n  HostName h\nhost jump\n")
         self.assertEqual(s.ssh_hosts(f), ["furiosa-npu1", "other", "jump"])
+        g = f.parent / "main"
+        g.write_text(f"Include {f}\nHost mine\n")
+        self.assertEqual(s.ssh_hosts(g), ["furiosa-npu1", "other", "jump", "mine"])
 
     def test_uninstall_and_remove_block(self):
         d = Path(tempfile.mkdtemp())
