@@ -15,6 +15,8 @@ PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=
 :root{color-scheme:light dark;--g:#2e9e5b;--r:#d6453d;--y:#c98a12}
 body{font:15px system-ui,sans-serif;max-width:860px;margin:24px auto;padding:0 16px}
 .top{display:flex;align-items:center;gap:14px;padding:18px;border-radius:12px;border:1px solid #8884}
+#info{margin-left:auto;align-self:flex-start;cursor:pointer;border:1px solid #8886;background:none;color:inherit;border-radius:99px;padding:3px 12px;font-size:13px}
+#about{display:none;margin-top:10px;padding:12px 16px;border-radius:10px;background:#8881;font-size:14px}
 .dot{width:20px;height:20px;border-radius:50%;flex:none}
 #state{font-size:20px;font-weight:600}#sub{opacity:.7;font-size:13px;word-break:break-all}
 .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
@@ -24,7 +26,8 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px 8px;
 .bars{display:flex;align-items:flex-end;gap:3px;height:70px}.bars div{flex:1;background:#8886;border-radius:2px 2px 0 0;min-height:2px}.bars .cur{background:var(--r)}
 h2{font-size:14px;margin:22px 0 6px;opacity:.7}
 </style>
-<div class=top><div class=dot id=dot></div><div><div id=state>...</div><div id=sub></div></div></div>
+<div class=top><div class=dot id=dot></div><div><div id=state>...</div><div id=sub></div></div><button id=info aria-expanded=false>ⓘ info</button></div>
+<div id=about>FuryFriends는 여러 명이 함께 쓰는 NPU 서버에서 컴파일·성능 측정 같은 무거운 작업을 순번제로 돌려, 서로 막히지 않고 공평하게 쓰도록 조율합니다.</div>
 <div class=row id=badges></div>
 <h2>시간대별 독점 사용량 (최근 14일, 빨강 = 지금)</h2><div class=bars id=bars></div>
 <h2>사용자 (우선순위순, credit + = 혜택)</h2><table id=users></table>
@@ -55,6 +58,7 @@ async function tick(){
   $('#queue').textContent=s.queue.length?s.queue.map((q,i)=>(i+1)+'. '+q.user+' '+q.cmd).join(' / '):'없음';
   fill($('#slow'),['분','사용자','시작','종료','명령'],s.slow_jobs.map(j=>[j.min,j.user,j.start,j.reason,j.cmd]));
 }
+$('#info').onclick=()=>{const a=$('#about'),o=a.style.display!='block';a.style.display=o?'block':'none';$('#info').setAttribute('aria-expanded',o)};
 tick();setInterval(tick,3000);
 </script>"""
 
