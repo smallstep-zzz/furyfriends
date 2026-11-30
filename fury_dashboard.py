@@ -59,6 +59,7 @@ async function tick(){
     ...((m.compile||[]).length?m.compile.map(c=>el('span','⚙ '+c.user+' 컴파일: 메모리 '+c.mem_gib+' GiB · CPU '+c.cpu_cores+'코어','badge on')):[el('span','⚙ 컴파일 없음','badge')]),
     el('span','남은 메모리 '+(m.mem_free_gib==null?'-':Math.round(m.mem_free_gib))+' GiB ('+pc(m.mem_gib,m.mem_max_gib)+' 사용)','badge'+(m.mem_max_gib&&m.mem_gib/m.mem_max_gib>=.6?' hot':'')),
     el('span','CPU '+(m.cpu_pct==null?'-':m.cpu_pct+'%')+' ('+(m.cpu_cores_used||0)+'/'+(m.cpus||'?')+'코어, 할당분 기준)','badge'+(m.cpu_pct>=80?' hot':'')),
+    ...(s.lanes||[]).map(l=>el('span','📋 '+l.user+' 컴파일 줄: 실행 1 · 대기 '+l.waiting.length+'개 ('+l.waiting.map(w=>w.slice(0,30)).join(' → ')+')','badge on')),
     el('span','접속 중: '+((m.online||[]).join(', ')||'없음'),'badge'));
   fill($('#who'),['사용자','CPU(코어)','메모리(GiB)','프로세스'],(m.users||[]).map(u=>[u.user,u.cpu_cores,u.mem_gib,u.procs]));
   $('#npu').replaceChildren(...(m.npu||[]).map(d=>{const c=d.cores.filter(x=>x!=null);

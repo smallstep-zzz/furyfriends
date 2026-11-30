@@ -121,7 +121,7 @@ class T(unittest.TestCase):
         fury.cgroup_gib = lambda: 1.0
         os.environ["FURY_USER"] = "u1"
         import argparse
-        a = argparse.Namespace(exclusive=False, quick=False, pause_serving=False, max=1, why="", cmd=["--", sys.executable, "-c", "b=bytearray(300<<20);import time;time.sleep(6)"])
+        a = argparse.Namespace(exclusive=False, quick=False, pause_serving=False, no_queue=False, max=1, why="", cmd=["--", sys.executable, "-c", "b=bytearray(300<<20);import time;time.sleep(6)"])
         fury.BEAT = 1
         fury.tree_gib = lambda pid: 3.0  # /proc 이 없는 환경(mac)에서도 시험
         self.assertEqual(fury.run(a), 0)
@@ -130,6 +130,17 @@ class T(unittest.TestCase):
         self.assertNotIn("weight", r[0])
         self.assertEqual(fury.score("u1"), 0)
         self.assertEqual(fury.build_report()["heavy_mem_jobs"][0]["kind"], "shared")
+
+    def test_same_user_compiles_run_one_at_a_time(self):
+        env = {**os.environ, "FURY_HOME": self.d, "FURY_USER": "u1"}
+        mark = Path(self.d) / "marks"
+        script = f"echo start >> {mark}; sleep 2; echo end >> {mark}  # compile"
+        cmd = [sys.executable, str(HERE / "fury.py"), "run", "--", "sh", "-c", script]
+        ps = [subprocess.Popen(cmd, env=env, cwd=self.d, stderr=subprocess.DEVNULL) for _ in range(2)]
+        for p in ps:
+            self.assertEqual(p.wait(30), 0)
+        self.assertEqual(mark.read_text().split(), ["start", "end", "start", "end"])  # 겹치지 않음
+        self.assertEqual(fury.lanes_view(), [])
 
     def test_end_to_end(self):
         env = {**os.environ, "FURY_HOME": self.d, "FURY_USER": "u1", "FURY_YIELD": "0"}

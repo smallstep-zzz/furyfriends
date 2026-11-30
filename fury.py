@@ -209,6 +209,66 @@ def acquire(user, cmd, why="", quick=False):
         time.sleep(1)
 
 
+def lane_acquire(user, cmd):
+    """내 컴파일 줄서기: 같은 사람의 컴파일은 여러 채팅창에서 시켜도 한 번에 하나씩, 먼저 시킨 순서대로 자동으로 이어진다."""
+    me = {"user": user, "pid": os.getpid(), "beat": now(), "t": now(), "cmd": cmd}
+    n = 0
+    while True:
+        with locked():
+            st = load()
+            lane = st.setdefault("lanes", {}).setdefault(user, {"holder": None, "queue": []})
+            if lane["holder"] and not alive(lane["holder"]):
+                lane["holder"] = None
+            lane["queue"] = [x for x in lane["queue"] if alive(x) and x["pid"] != me["pid"]] + [me]
+            me["beat"] = now()
+            lane["queue"].sort(key=lambda x: x["t"])
+            if lane["holder"] is None and lane["queue"][0]["pid"] == me["pid"]:
+                lane["queue"].pop(0)
+                me["t"] = now()
+                lane["holder"] = me
+                save(st)
+                return
+            save(st)
+            ahead = len(lane["queue"]) - 1 + (1 if lane["holder"] else 0)
+        if n % 15 == 0:
+            print(f"fury: 내 컴파일 {ahead}개가 먼저 있어요. 끝나면 이 작업이 자동으로 시작합니다.", file=sys.stderr)
+        n += 1
+        time.sleep(1)
+
+
+def lane_beat(user, pid):
+    with locked():
+        st = load()
+        h = st.get("lanes", {}).get(user, {}).get("holder")
+        if h and h["pid"] == pid:
+            h["beat"] = now()
+            save(st)
+
+
+def lane_release(user, pid):
+    with locked():
+        st = load()
+        lane = st.get("lanes", {}).get(user)
+        if lane:
+            lane["queue"] = [x for x in lane["queue"] if x["pid"] != pid]
+            if lane["holder"] and lane["holder"]["pid"] == pid:
+                lane["holder"] = None
+            save(st)
+
+
+def lanes_view():
+    """snapshot 용: 사용자별로 지금 도는 컴파일과 기다리는 컴파일."""
+    out = []
+    for u, lane in load().get("lanes", {}).items():
+        h = lane.get("holder")
+        if h and not alive(h):
+            h = None
+        w = [x["cmd"][:60] for x in sorted(lane.get("queue", []), key=lambda x: x["t"]) if alive(x)]
+        if h or w:
+            out.append({"user": u, "running": h["cmd"][:60] if h else None, "min": round((now() - h["t"]) / 60, 1) if h else 0, "waiting": w})
+    return out
+
+
 def wait_memory():
     """컨테이너 메모리가 MEM_START 를 넘으면 내려갈 때까지 기다린다(거절하지 않는다)."""
     n = 0
@@ -252,9 +312,11 @@ def run(a):
     if a.pause_serving and not sv:
         sys.exit(f'fury: {HOME}/serve.json 이 필요합니다. 예: {{"stop": "systemctl stop my-serve", "start": "systemctl start my-serve"}}')
     max_s = min(a.max, QUICK_MAX) * 60 if a.quick else a.max * 60
-    pid, p, reason, rc, paused, peak, t0 = os.getpid(), None, "done", 0, False, 0.0, now()
+    pid, p, reason, rc, paused, peak, t0, lane = os.getpid(), None, "done", 0, False, 0.0, now(), False
     try:
-        if not a.exclusive and re.search(COMPILE_RE, " ".join(cmd)):
+        lane = not a.exclusive and not a.no_queue and bool(re.search(COMPILE_RE, " ".join(cmd)))
+        if lane:
+            lane_acquire(user, " ".join(cmd))
             wait_memory()  # 컴파일은 독점하지 않지만 컨테이너 메모리가 높으면 내려갈 때까지 기다린다
         if a.exclusive:
             acquire(user, " ".join(cmd), a.why, a.quick)
@@ -276,6 +338,8 @@ def run(a):
                 pass
             gib = tree_gib(p.pid)
             peak = max(peak, gib)
+            if lane:
+                lane_beat(user, pid)
             if gib > MEM_WARN and not warned:
                 warned = True
                 print(f"fury: 참고: 이 작업이 메모리 {gib:.0f} GiB를 쓰고 있어요. 컨테이너 한도(200 GiB)를 넘으면 모두의 작업이 "
@@ -302,6 +366,8 @@ def run(a):
                 pass
         if paused:  # 서빙 재개는 점유를 반환하기 전에 해서, 다음 사용자와 NPU가 겹치지 않게 한다
             subprocess.run(sv["start"], shell=True)
+        if lane:
+            lane_release(user, pid)
         if a.exclusive:
             release(pid, reason)
         elif peak >= SHARED_LOG_GIB:  # 독점이 아니어도 메모리를 많이 쓴 작업은 기록(페널티 없음)
@@ -320,6 +386,8 @@ def status(a):
     recs = records()
     h = st["holder"]
     print(f"독점 중: {h['user']} ({round(now() - h['t'])}초, {h['cmd'][:60]})" if h else "독점 중: 없음 (바로 -x 사용 가능)")
+    for l in lanes_view():
+        print(f"컴파일 줄: {l['user']} 실행 {l['running'] or '없음'} ({l['min']}분), 대기 {len(l['waiting'])}개")
     for i, q in enumerate(sorted(st["queue"], key=lambda x: (score(x["user"], recs), x["t"])), 1):
         print(f"대기 {i}: {q['user']} ({q['cmd'][:60]})")
     print("페널티(분, 낮을수록 우선):")
@@ -573,7 +641,7 @@ def snapshot():
     hl = hour_load(records())
     cur, avg = time.localtime().tm_hour, sum(hl) / 24
     ratio = hl[cur] / avg if avg else 0
-    r.update(free=r["holder"] is None and not r["queue"], activity=activity(), machine=machine(), chat=chat_recent(), hour=cur,
+    r.update(lanes=lanes_view(), free=r["holder"] is None and not r["queue"], activity=activity(), machine=machine(), chat=chat_recent(), hour=cur,
              hour_load=[round(x / 60, 1) for x in hl], congestion="자료부족" if sum(hl) < 3600 else "혼잡" if ratio >= 1.5 else "한산" if ratio < 0.5 else "보통")
     return r
 
@@ -676,6 +744,7 @@ def main(argv=None):
     r.add_argument("--max", type=int, default=180, help="독점 예정 시간(분). 넘기고 대기자가 있으면 알림만 하고 강제 종료는 하지 않음")
     r.add_argument("-q", "--quick", action="store_true", help=f"짧은 독점(최대 {QUICK_MAX}분). 5초 양보 없이, 페널티가 낮으면 먼저 처리")
     r.add_argument("--why", default="", help="독점 사유(성능측정, 컴파일 등)")
+    r.add_argument("--no-queue", action="store_true", help="컴파일이어도 내 줄서기(한 번에 하나씩)를 건너뜀")
     r.add_argument("--pause-serving", action="store_true", help="독점 동안 서빙을 내리고 끝나면 다시 올림 (serve.json 필요)")
     r.add_argument("cmd", nargs=argparse.REMAINDER)
     b = sub.add_parser("brief", help="한 줄 요약(토큰 절약)")

@@ -19,6 +19,7 @@ type Snap = {
   congestion: string
   me: string | null
   machine?: { compile: { user: string; cpu_cores: number; mem_gib: number }[]; npu_users: string[]; npu_by_device?: Record<string, string[]>; mem_free_gib: number | null; cpu_pct: number | null; online: string[] }
+  lanes?: { user: string; running: string | null; waiting: string[] }[]
   chat?: { t: number; user: string; text: string }[]
   users: { user: string; priority_rank: number; credit_min: number }[]
 }
@@ -28,8 +29,9 @@ const format = (s: Snap, now: number): string => {
   const state = s.free ? '바로 사용 가능' : s.holder ? `${s.holder.user} 독점 중 ${Math.round(s.holder.min)}분` : '순번 정리 중'
   const queue = s.queue.length ? ` · 대기 ${s.queue.length}명` : ''
   const comp = s.machine?.compile ?? []
+  const wait = (s.lanes ?? []).filter(l => l.waiting.length).map(l => `${l.user} 대기 ${l.waiting.length}개`).join(', ')
   // 컴파일러가 차지하는 메모리·CPU(코어 수)를 사용자별로. 못 읽으면 컴파일 중이라는 표시만
-  const act = (comp.length ? ' · ⚙ 컴파일 ' + comp.slice(0, 2).map(c => `${c.user} ${Math.round(c.mem_gib)}G ${Math.round(c.cpu_cores)}코어`).join(', ') : s.activity.compile ? ' · ⚙ 컴파일' : '') + (s.activity.serving ? ' · 🌐 서빙' : '')
+  const act = (comp.length ? ' · ⚙ 컴파일 ' + comp.slice(0, 2).map(c => `${c.user} ${Math.round(c.mem_gib)}G ${Math.round(c.cpu_cores)}코어`).join(', ') : s.activity.compile ? ' · ⚙ 컴파일' : '') + (wait ? ` (${wait})` : '') + (s.activity.serving ? ' · 🌐 서빙' : '')
   const m = s.machine
   const dev = m ? Object.entries(m.npu_by_device ?? {}).map(([d, u]) => `${d.replace('npu', 'NPU')} ${u.join(',')}`).join(' ') || (m.npu_users.length ? `NPU ${m.npu_users.join(',')}` : '') : ''
   const load = m ? (dev ? ` · ${dev}` : '') + ` · 접속 ${m.online.join(',') || '없음'} · 남은메모리 ${Math.round(m.mem_free_gib ?? 0)}G · CPU ${m.cpu_pct ?? '-'}%` : ''
