@@ -18,17 +18,23 @@ type Snap = {
   activity: { compile: boolean; serving: boolean }
   congestion: string
   me: string | null
+  machine?: { cpu_pct: number | null; mem_gib: number | null; mem_max_gib: number | null; npu_users: string[] }
+  chat?: { t: number; user: string; text: string }[]
   users: { user: string; priority_rank: number; credit_min: number }[]
 }
 
-const format = (s: Snap): string => {
+const format = (s: Snap, now: number): string => {
   const dot = s.free ? '🟢' : s.holder ? '🔴' : '🟡'
   const state = s.free ? '바로 사용 가능' : s.holder ? `${s.holder.user} 독점 중 ${Math.round(s.holder.min)}분` : '순번 정리 중'
   const queue = s.queue.length ? ` · 대기 ${s.queue.length}명` : ''
   const act = (s.activity.compile ? ' · ⚙ 컴파일' : '') + (s.activity.serving ? ' · 🌐 서빙' : '')
   const me = s.users.find(u => u.user === s.me)
   const mine = me ? ` · 나 ${me.priority_rank}순위 credit ${me.credit_min > 0 ? '+' : ''}${me.credit_min}분` : ''
-  return `${dot} FuryFriends ${state}${queue}${act} · 시간대 ${s.congestion}${mine}`
+  const m = s.machine
+  const load = m ? ` · CPU ${m.cpu_pct ?? '-'}% · 메모리 ${Math.round(m.mem_gib ?? 0)}/${Math.round(m.mem_max_gib ?? 0)}G` + (m.npu_users.length ? ` · NPU ${m.npu_users.join(',')}` : '') : ''
+  const c = s.chat?.at(-1)  // 1시간 안의 마지막 워키토키 메시지만
+  const talk = c && now / 1000 - c.t < 3600 ? ` · 💬 ${c.user}: ${c.text.slice(0, 40)}` : ''
+  return `${dot} FuryFriends ${state}${queue}${act}${load} · 시간대 ${s.congestion}${mine}${talk}`
 }
 
 const INSTALL = 'AI에게 "https://github.com/smallstep-zzz/furyfriends 를 설치해서 써줘"라고 하세요'
@@ -78,7 +84,7 @@ export const register: Register = on => {
             { timeoutMs: 25000 },
           )
           if (r.exitCode !== 0) throw new Error(r.stderr.trim().split('\n').pop() || `ssh 종료코드 ${r.exitCode}`)
-          text = format(JSON.parse(r.stdout))
+          text = format(JSON.parse(r.stdout), now)
           lastGood = { text, at: now }
           ok = true
         } catch (err) {
