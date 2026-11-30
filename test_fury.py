@@ -1,4 +1,4 @@
-import os, subprocess, sys, tempfile, time, unittest
+import json, os, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 import fury
@@ -121,7 +121,7 @@ class T(unittest.TestCase):
         fury.cgroup_gib = lambda: 1.0
         os.environ["FURY_USER"] = "u1"
         import argparse
-        a = argparse.Namespace(exclusive=False, quick=False, pause_serving=False, no_queue=False, max=1, why="", cmd=["--", sys.executable, "-c", "b=bytearray(300<<20);import time;time.sleep(6)"])
+        a = argparse.Namespace(exclusive=False, quick=False, pause_serving=False, no_queue=False, on_start=None, on_done=None, status_file=None, say=False, max=1, why="", cmd=["--", sys.executable, "-c", "b=bytearray(300<<20);import time;time.sleep(6)"])
         fury.BEAT = 1
         fury.tree_gib = lambda pid: 3.0  # /proc 이 없는 환경(mac)에서도 시험
         self.assertEqual(fury.run(a), 0)
@@ -141,6 +141,21 @@ class T(unittest.TestCase):
             self.assertEqual(p.wait(30), 0)
         self.assertEqual(mark.read_text().split(), ["start", "end", "start", "end"])  # 겹치지 않음
         self.assertEqual(fury.lanes_view(), [])
+
+    def test_events_callbacks_status_file_and_say(self):
+        env = {**os.environ, "FURY_HOME": self.d, "FURY_USER": "u1", "FURY_YIELD": "0"}
+        out, sf = Path(self.d) / "cb.txt", Path(self.d) / "status.json"
+        r = subprocess.run([sys.executable, str(HERE / "fury.py"), "run", "--say", "--status-file", str(sf),
+                            "--on-start", f'echo "$FURY_EVENT" >> {out}',
+                            "--on-done", f'echo "$FURY_EVENT rc=$FURY_RC ok=$FURY_OK $(cat | head -c 20)" >> {out}',
+                            "--", "sh", "-c", "exit 3  # compile"], env=env, cwd=self.d, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 3)  # 콜백이 종료 코드를 바꾸지 않는다
+        lines = out.read_text().splitlines()
+        self.assertEqual(lines[0], "start")
+        self.assertTrue(lines[1].startswith("done rc=3 ok=False"))
+        self.assertEqual(json.loads(sf.read_text())["event"], "done")
+        self.assertEqual(r.stderr.count("fury-event"), 2)
+        self.assertEqual([c["text"].split()[-1] for c in fury.chat_recent()][-2:], ["시작", "3)"])
 
     def test_end_to_end(self):
         env = {**os.environ, "FURY_HOME": self.d, "FURY_USER": "u1", "FURY_YIELD": "0"}

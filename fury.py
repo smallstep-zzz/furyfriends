@@ -300,6 +300,29 @@ def release(pid, reason):
         save(st)
 
 
+def emit(a, ev, user, cmd, **kw):
+    """작업 이벤트(queued/start/done)를 알린다: stderr 한 줄(`fury-event {JSON}`), --status-file, --on-start/--on-done, --say.
+    알림이 실패해도 작업과 종료 코드에는 영향을 주지 않는다."""
+    rec = {"event": ev, "user": user, "cmd": " ".join(cmd)[:200], "at": round(now()), **kw}
+    try:
+        if ev != "queued":
+            print(f"fury-event {json.dumps(rec, ensure_ascii=False)}", file=sys.stderr)
+        if a.status_file:
+            tmp = a.status_file + ".tmp"
+            Path(tmp).write_text(json.dumps(rec, ensure_ascii=False))
+            os.replace(tmp, a.status_file)
+        if ev == "done" and a.say or ev == "start" and a.say:
+            head = " ".join(cmd)[:30]
+            post_chat(user, f"{head} 시작" if ev == "start" else f"{head} 끝 ({round(rec['seconds'] / 60, 1)}분, {'성공' if rec['ok'] else '실패 ' + str(rec['rc'])})")
+        hook = {"start": a.on_start, "done": a.on_done}.get(ev)
+        if hook:
+            env = {**os.environ, "FURY_EVENT": ev, "FURY_USER": user, "FURY_CMD": rec["cmd"],
+                   **{f"FURY_{k.upper()}": str(v) for k, v in kw.items()}}
+            subprocess.run(hook, shell=True, input=json.dumps(rec, ensure_ascii=False), text=True, env=env, timeout=60)
+    except Exception as e:  # 알림은 부가 기능이라 실패해도 조용히 넘어간다
+        print(f"fury: 알림을 보내지 못했어요 ({ev}): {str(e)[:100]}", file=sys.stderr)
+
+
 def run(a):
     user = whoami()
     cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
@@ -315,6 +338,8 @@ def run(a):
     pid, p, reason, rc, paused, peak, t0, lane = os.getpid(), None, "done", 0, False, 0.0, now(), False
     try:
         lane = not a.exclusive and not a.no_queue and bool(re.search(COMPILE_RE, " ".join(cmd)))
+        if lane or a.exclusive:
+            emit(a, "queued", user, cmd)
         if lane:
             lane_acquire(user, " ".join(cmd))
             wait_memory()  # 컴파일은 독점하지 않지만 컨테이너 메모리가 높으면 내려갈 때까지 기다린다
@@ -327,6 +352,7 @@ def run(a):
                 print("fury: NPU 서빙이 켜져 있습니다. 측정에 영향이 있으면 --pause-serving 을 쓰세요.", file=sys.stderr)
         t0 = now()
         p = subprocess.Popen(cmd, start_new_session=True, env={**os.environ, "FURY_SESSION": "1"})
+        emit(a, "start", user, cmd)
         if a.exclusive:
             beat(pid, p.pid)
         flagged, last_nudge, warned = False, 0, False
@@ -373,6 +399,8 @@ def run(a):
         elif peak >= SHARED_LOG_GIB:  # 독점이 아니어도 메모리를 많이 쓴 작업은 기록(페널티 없음)
             log({"kind": "shared", "user": user, "start": t0, "end": now(), "dur": round(now() - t0),
                  "cmd": " ".join(cmd), "peak_gib": round(peak, 1), "reason": reason})
+    if p is not None:
+        emit(a, "done", user, cmd, rc=rc, reason=reason, ok=(rc == 0 and reason == "done"), seconds=round(now() - t0), peak_gib=round(peak, 1))
     if reason != "done":
         print(f"fury: 독점 종료({reason}).", file=sys.stderr)
     return rc
@@ -618,15 +646,19 @@ def say(a):
     if not text:
         sys.exit("사용법: fury say <한 줄 메시지>")
     user = whoami()
+    post_chat(user, text)
+    print(f"fury: 전달했어요. ({user}: {text})")
+    return 0
+
+
+def post_chat(user, text):
     with locked():
         f = HOME / "chat.jsonl"
         lines = (f.read_text().splitlines() if f.exists() else [])[-(CHAT_KEEP - 1):]
-        lines.append(json.dumps({"t": round(now()), "user": user, "text": text}, ensure_ascii=False))
+        lines.append(json.dumps({"t": round(now()), "user": user, "text": text[:CHAT_MAX]}, ensure_ascii=False))
         tmp = f.with_suffix(".tmp")
         tmp.write_text("\n".join(lines) + "\n")
         os.replace(tmp, f)
-    print(f"fury: 전달했어요. ({user}: {text})")
-    return 0
 
 
 def chat_recent(n=15):
@@ -744,6 +776,10 @@ def main(argv=None):
     r.add_argument("--max", type=int, default=180, help="독점 예정 시간(분). 넘기고 대기자가 있으면 알림만 하고 강제 종료는 하지 않음")
     r.add_argument("-q", "--quick", action="store_true", help=f"짧은 독점(최대 {QUICK_MAX}분). 5초 양보 없이, 페널티가 낮으면 먼저 처리")
     r.add_argument("--why", default="", help="독점 사유(성능측정, 컴파일 등)")
+    r.add_argument("--on-start", help="작업이 실제로 시작될 때 실행할 셸 명령 (환경변수 FURY_EVENT/USER/CMD, 표준입력으로 JSON)")
+    r.add_argument("--on-done", help="작업이 끝났을 때 실행할 셸 명령 (FURY_RC, FURY_OK, FURY_SECONDS, FURY_REASON, FURY_PEAK_GIB 추가)")
+    r.add_argument("--status-file", help="queued/start/done 상태를 이 경로에 JSON으로 계속 덮어쓴다(폴링용)")
+    r.add_argument("--say", action="store_true", help="시작과 끝을 워키토키로 같이 쓰는 사람들에게 알린다")
     r.add_argument("--no-queue", action="store_true", help="컴파일이어도 내 줄서기(한 번에 하나씩)를 건너뜀")
     r.add_argument("--pause-serving", action="store_true", help="독점 동안 서빙을 내리고 끝나면 다시 올림 (serve.json 필요)")
     r.add_argument("cmd", nargs=argparse.REMAINDER)

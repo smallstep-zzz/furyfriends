@@ -87,6 +87,20 @@ FuryFriends는 누군가를 감시하거나 막는 도구가 아닙니다. 서�
 - `fury say "한 줄"`로 메시지를 남기면 모두의 대시보드 "워키토키"에 뜹니다. 대시보드의 입력창으로도 보낼 수 있습니다. 최근 200줄만 보관하고, 한 줄은 200자까지입니다.
 - 모두 코드로 계산하므로 AI 토큰을 쓰지 않습니다. 사람이 시킬 때만 에이전트가 `fury say`를 씁니다.
 
+## 2-6. 시작과 끝 알림 (콜백)
+
+`fury run`은 작업이 시작될 때와 끝날 때 아래 방법으로 알립니다. 모두 코드로 처리되어 토큰이 들지 않고, 알림이 실패해도 작업과 종료 코드는 바뀌지 않습니다.
+
+| 방법 | 내용 |
+|---|---|
+| 종료 코드 | 내 명령의 종료 코드를 그대로 돌려줍니다. |
+| 이벤트 줄 | 항상 stderr에 `fury-event {"event":"start",...}`, `fury-event {"event":"done","rc":0,"ok":true,"seconds":..., "peak_gib":...}`를 한 줄씩 냅니다. 백그라운드 출력에서 이 줄을 찾으면 됩니다(에이전트용). |
+| `--on-start "명령"`, `--on-done "명령"` | 줄 대기가 끝나 실제로 시작할 때 / 끝났을 때 셸 명령을 실행합니다. 환경변수 `FURY_EVENT`, `FURY_USER`, `FURY_CMD`(done에는 `FURY_RC`, `FURY_OK`, `FURY_SECONDS`, `FURY_REASON`, `FURY_PEAK_GIB`도), 표준입력으로 같은 내용의 JSON이 전달됩니다. |
+| `--status-file 경로` | `queued`, `start`, `done` 상태를 이 파일에 JSON으로 계속 덮어씁니다. 폴링용입니다. |
+| `--say` | 시작과 끝을 워키토키로 같이 쓰는 사람에게 알립니다. |
+
+예: `fury run --say --on-done 'notify-send "컴파일 끝 rc=$FURY_RC"' -- python compile_stage.py`
+
 ## 3. 알아서 풀리는 경우
 
 ## 2-1. 현황과 점수 보기: `fury report`
