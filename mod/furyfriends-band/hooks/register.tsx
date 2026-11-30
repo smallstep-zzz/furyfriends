@@ -18,7 +18,7 @@ type Snap = {
   activity: { compile: boolean; serving: boolean }
   congestion: string
   me: string | null
-  machine?: { compile: { user: string; cpu_cores: number; mem_gib: number }[]; npu_users: string[] }
+  machine?: { compile: { user: string; cpu_cores: number; mem_gib: number }[]; npu_users: string[]; npu_by_device?: Record<string, string[]>; mem_free_gib: number | null; cpu_pct: number | null; online: string[] }
   chat?: { t: number; user: string; text: string }[]
   users: { user: string; priority_rank: number; credit_min: number }[]
 }
@@ -30,13 +30,12 @@ const format = (s: Snap, now: number): string => {
   const comp = s.machine?.compile ?? []
   // 컴파일러가 차지하는 메모리·CPU(코어 수)를 사용자별로. 못 읽으면 컴파일 중이라는 표시만
   const act = (comp.length ? ' · ⚙ 컴파일 ' + comp.slice(0, 2).map(c => `${c.user} ${Math.round(c.mem_gib)}G ${Math.round(c.cpu_cores)}코어`).join(', ') : s.activity.compile ? ' · ⚙ 컴파일' : '') + (s.activity.serving ? ' · 🌐 서빙' : '')
-  const me = s.users.find(u => u.user === s.me)
-  const mine = me ? ` · 나 ${me.priority_rank}순위 credit ${me.credit_min > 0 ? '+' : ''}${me.credit_min}분` : ''
   const m = s.machine
-  const load = m && m.npu_users.length ? ` · NPU ${m.npu_users.join(',')}` : ''
+  const dev = m ? Object.entries(m.npu_by_device ?? {}).map(([d, u]) => `${d.replace('npu', 'NPU')} ${u.join(',')}`).join(' ') || (m.npu_users.length ? `NPU ${m.npu_users.join(',')}` : '') : ''
+  const load = m ? (dev ? ` · ${dev}` : '') + ` · 접속 ${m.online.join(',') || '없음'} · 남은메모리 ${Math.round(m.mem_free_gib ?? 0)}G · CPU ${m.cpu_pct ?? '-'}%` : ''
   const c = s.chat?.at(-1)  // 1시간 안의 마지막 워키토키 메시지만
   const talk = c && now / 1000 - c.t < 3600 ? ` · 💬 ${c.user}: ${c.text.slice(0, 40)}` : ''
-  return `${dot} FuryFriends ${state}${queue}${act}${load} · 시간대 ${s.congestion}${mine}${talk}`
+  return `${dot} FuryFriends ${state}${queue}${act}${load} · 시간대 ${s.congestion}${talk}`
 }
 
 const INSTALL = 'AI에게 "https://github.com/smallstep-zzz/furyfriends 를 설치해서 써줘"라고 하세요'
@@ -49,10 +48,32 @@ const explain = (msg: string): string =>
   : /No such file|can't open|not found/.test(msg) ? `서버에 FuryFriends가 없습니다. ${INSTALL}`
   : msg
 
+// '를 안전하게 넣어 원격 셸이 메시지를 명령으로 해석하지 못하게 한다
+const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
+
 export const register: Register = on => {
+  on('command.run', { command: 'say' }, async ($, e) => {
+    const text = e.args.trim().replace(/\s+/g, ' ').slice(0, 200)
+    if (!text) return { text: '사용법: /say 한 줄 메시지 (같이 쓰는 사람들의 FuryFriends 화면에 뜹니다)' }
+    try {
+      const home = (await $.process.run(['printenv', 'HOME'])).stdout.trim()
+      const conf: { host: string; user: string } = JSON.parse(await $.fs.read(`${home}/.furyfriends.json`))
+      if (!SAFE.test(conf.host) || !SAFE.test(conf.user)) return { text: '~/.furyfriends.json 값이 올바르지 않습니다' }
+      const r = await $.process.run(
+        ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'ControlMaster=auto', '-o', `ControlPath=${home}/.ssh/fury-%C`,
+          '-o', 'ControlPersist=60', conf.host, `cd /root/${conf.user} && (fury say ${q(text)} || python3 /root/.furyfriends/fury.py say ${q(text)})`],
+        { timeoutMs: 20000 },
+      )
+      return { text: r.exitCode === 0 ? `전달했어요: ${text}` : `전달하지 못했어요: ${r.stderr.trim().split('\n').pop() ?? r.exitCode}` }
+    } catch {
+      return { text: `아직 설정이 없습니다. ${INSTALL}` }
+    }
+  })
+
   let lastGood: { text: string; at: number } | null = null
 
   on('session.start', async ($, e, next) => {
+    await $.command.register({ name: 'say', description: '같이 쓰는 사람들에게 한 줄 메시지 보내기 (FuryFriends)', argumentHint: '<한 줄 메시지>' })
     const started = await next(e)
 
     void (async () => {

@@ -114,7 +114,7 @@ class T(unittest.TestCase):
             fury.say(argparse.Namespace(text=[f"hi {i}"]))
         s = fury.snapshot()
         self.assertEqual([c["text"] for c in s["chat"]], ["hi 0", "hi 1", "hi 2"])
-        self.assertEqual(set(s["machine"]), {"cpu_pct", "cpus", "mem_gib", "mem_max_gib", "users", "compile", "npu", "npu_users"})
+        self.assertEqual(set(s["machine"]), {"cpu_pct", "cpu_cores_used", "cpus", "mem_gib", "mem_max_gib", "mem_free_gib", "online", "users", "compile", "npu", "npu_users", "npu_by_device"})
 
     def test_shared_run_logs_heavy_memory_without_penalty(self):
         fury.SHARED_LOG_GIB = 0  # 임계값을 0으로 낮춰 기록 경로를 검사

@@ -446,16 +446,8 @@ def proc_sample():
             cmd = Path(f"/proc/{d}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
         except OSError:
             cmd = ""
-        out[int(d)] = (int(f[11]) + int(f[12]), rss, cwd_user(d), int(f[1]), cmd)
+        out[int(d)] = (int(f[11]) + int(f[12]), rss, cwd_user(d), int(f[1]), cmd, int(f[4]))
     return out
-
-
-def cpu_total():
-    try:
-        v = [int(x) for x in Path("/proc/stat").read_text().splitlines()[0].split()[1:]]
-        return v[3] + v[4], sum(v)  # idle(+iowait), total
-    except (OSError, ValueError, IndexError):
-        return 0, 0
 
 
 def npu_status():
@@ -474,20 +466,35 @@ def npu_status():
 
 
 def npu_users():
-    """furiosa-smi ps 에 나오는 PID의 사용자(작업 폴더 기준)."""
+    """furiosa-smi ps 의 [(사용자, 장치번호 또는 None)]. 사용자는 PID의 작업 폴더 기준.
+    shortcut: 'NPU core' 칸에 npu<N> 이 있다고 가정하고 읽는다(바쁠 때 형식은 미확인). 없으면 장치는 None."""
     try:
         out = subprocess.run(["furiosa-smi", "ps"], capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.SubprocessError):
         return []
-    return sorted({cwd_user(m[1]) or "?" for m in re.finditer(r"\|\s*(\d+)\s*\|", out)})
+    rows = []
+    for m in re.finditer(r"^\|\s*(\d+)\s*\|([^|]*)\|", out, flags=re.M):
+        d = re.search(r"npu(\d+)", m[2])
+        rows.append((cwd_user(m[1]) or "?", f"npu{d[1]}" if d else None))
+    return sorted(set(rows), key=str)
+
+
+def cpu_limit():
+    """이 컨테이너가 실제로 쓸 수 있는 코어 수: 할당된 코어(cpuset/affinity)와 cgroup 쿼터(cpu.max) 중 작은 값. top 의 전체 코어 수가 아니다."""
+    n = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()
+    try:
+        q, per = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if q.isdigit():
+            n = min(n, max(1, round(int(q) / int(per))))
+    except (OSError, ValueError):
+        pass
+    return n
 
 
 def machine():
     """지금 서버를 누가 어떻게 쓰는지: CPU(코어 수), 메모리, 사용자별, NPU. 0.5초 간격 두 번 샘플링."""
-    i0, t0 = cpu_total()
     s0, w0 = proc_sample(), time.time()
     time.sleep(0.5)
-    i1, t1 = cpu_total()
     s1, dt = proc_sample(), max(time.time() - w0, 0.1)
     hz = os.sysconf("SC_CLK_TCK")
     users, comp = {}, {}
@@ -502,7 +509,7 @@ def machine():
         if x not in in_compile:
             in_compile.add(x)
             todo += kids.get(x, [])
-    for pid, (tk, rss, u, _pp, _cmd) in s1.items():
+    for pid, (tk, rss, u, _pp, _cmd, _tty) in s1.items():
         if pid in in_compile:
             c = comp.setdefault(u or "(기타)", {"user": u or "(기타)", "cpu_cores": 0.0, "mem_gib": 0.0, "procs": 0})
             c["cpu_cores"] += max(tk - s0.get(pid, (tk,))[0], 0) / hz / dt
@@ -522,10 +529,16 @@ def machine():
     except OSError:
         mem_max = None
     cg = cgroup_gib()
-    return {"cpu_pct": round(100 * (1 - (i1 - i0) / (t1 - t0)), 1) if t1 > t0 else None, "cpus": os.cpu_count(),
+    ncpu = cpu_limit()
+    used = sum(e["cpu_cores"] for e in rows)  # 반올림 전 합계가 아니어도 코어 단위라 충분
+    online = sorted({u for _, _, u, _, _, tty in s1.values() if u and tty})  # 터미널이 열려 있는 사용자
+    npu_u = npu_users()
+    return {"cpu_pct": round(100 * used / ncpu, 1) if ncpu else None, "cpu_cores_used": round(used, 1), "cpus": ncpu,
             "mem_gib": round(cg, 1) if cg is not None else None, "mem_max_gib": round(mem_max, 1) if mem_max else None,
+            "mem_free_gib": round(mem_max - cg, 1) if mem_max and cg is not None else None, "online": online,
             "users": [e for e in rows if e["user"] != "(기타)" or e["cpu_cores"] >= 0.5 or e["mem_gib"] >= 2],
-            "compile": crows, "npu": npu_status(), "npu_users": npu_users()}
+            "compile": crows, "npu": npu_status(), "npu_users": sorted({u for u, _ in npu_u}),
+            "npu_by_device": {d: sorted(u for u, x in npu_u if x == d) for d in sorted({x for _, x in npu_u if x})}}
 
 
 CHAT_KEEP, CHAT_MAX = 200, 200  # 보관 줄 수, 한 줄 최대 글자 수
@@ -573,11 +586,10 @@ def brief(a):
         head = "🟢FURY free" if s["free"] else f"🔴FURY {h['user']} {h['min']:.0f}m q{q}" if h else f"🟡FURY q{q}"
         print(head + (" ⚙" if act["compile"] else "") + (" 🌐" if act["serving"] else ""))
         return 0
-    me = next((u for u in s["users"] if u["user"] == s["me"]), None)
     state = "FREE" if s["free"] else f"BUSY {h['user']} {h['min']:.0f}분 대기{q}명" if h else f"대기{q}명"
     yn = lambda b: "예" if b else "아니오"
     print(f"{state} | 시간대 {s['congestion']} | 컴파일 {yn(act['compile'])} 서빙 {yn(act['serving'])}"
-          + (f" | 나({me['user']}) 순위{me['priority_rank']} credit{me['credit_min']:+}분" if me else ""))
+          )
     return 0
 
 

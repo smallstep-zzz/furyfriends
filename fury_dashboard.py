@@ -34,7 +34,6 @@ h2{font-size:14px;margin:22px 0 6px;opacity:.7}
 <form id=sayf style="display:flex;gap:6px"><input id=say maxlength=200 placeholder="예: 10분 뒤 컴파일 시작해요" style="flex:1;padding:7px;border-radius:8px;border:1px solid #8886;background:none;color:inherit"><button>보내기</button></form>
 <div id=chat style="margin-top:8px;font-size:14px"></div>
 <h2>시간대별 독점 사용량 (최근 14일, 빨강 = 지금)</h2><div class=bars id=bars></div>
-<h2>사용자 (우선순위순, credit + = 혜택)</h2><table id=users></table>
 <h2>대기열</h2><div id=queue></div>
 <h2>오래 걸린 작업</h2><table id=slow></table>
 <h2>메모리 많이 쓴 작업</h2><table id=heavy></table>
@@ -58,17 +57,17 @@ async function tick(){
   const m=s.machine||{},pc=(v,mx)=>v==null?'-':Math.round(v)+(mx?'/'+Math.round(mx):'');
   $('#load').replaceChildren(
     ...((m.compile||[]).length?m.compile.map(c=>el('span','⚙ '+c.user+' 컴파일: 메모리 '+c.mem_gib+' GiB · CPU '+c.cpu_cores+'코어','badge on')):[el('span','⚙ 컴파일 없음','badge')]),
-    el('span','서버 전체 메모리 '+pc(m.mem_gib,m.mem_max_gib)+' GiB','badge'+(m.mem_max_gib&&m.mem_gib/m.mem_max_gib>=.6?' hot':'')),
-    el('span','NPU 사용 중: '+((m.npu_users||[]).join(', ')||'없음'),'badge'+((m.npu_users||[]).length?' on':'')));
+    el('span','남은 메모리 '+(m.mem_free_gib==null?'-':Math.round(m.mem_free_gib))+' GiB ('+pc(m.mem_gib,m.mem_max_gib)+' 사용)','badge'+(m.mem_max_gib&&m.mem_gib/m.mem_max_gib>=.6?' hot':'')),
+    el('span','CPU '+(m.cpu_pct==null?'-':m.cpu_pct+'%')+' ('+(m.cpu_cores_used||0)+'/'+(m.cpus||'?')+'코어, 할당분 기준)','badge'+(m.cpu_pct>=80?' hot':'')),
+    el('span','접속 중: '+((m.online||[]).join(', ')||'없음'),'badge'));
   fill($('#who'),['사용자','CPU(코어)','메모리(GiB)','프로세스'],(m.users||[]).map(u=>[u.user,u.cpu_cores,u.mem_gib,u.procs]));
   $('#npu').replaceChildren(...(m.npu||[]).map(d=>{const c=d.cores.filter(x=>x!=null);
-    return el('span',d.device+(d.alive?'':' ✖')+' 메모리 '+d.mem_used+'/'+d.mem_total+' GiB, 코어 '+(c.length?c.map(x=>x+'%').join(' '):'유휴'),'badge')}));
+    const who=((m.npu_by_device||{})[d.device]||[]).join(', ');const busy=c.length||d.mem_used>0||who;
+    return el('span',d.device+(d.alive?'':' ✖')+(busy?' 사용 중'+(who?' ('+who+')':''):' 유휴')+' · 메모리 '+d.mem_used+'/'+d.mem_total+' GiB'+(c.length?' · 코어 '+c.map(x=>x+'%').join(' '):''),'badge'+(busy?' on':''))}));
   $('#chat').replaceChildren(...(s.chat||[]).slice().reverse().map(c=>{const d=new Date(c.t*1000);
     return el('div',d.toTimeString().slice(0,5)+'  '+c.user+': '+c.text)}));
   const mx=Math.max(1,...s.hour_load);$('#bars').replaceChildren(...s.hour_load.map((v,i)=>{
     const d=el('div',null,i==s.hour?'cur':'');d.style.height=(v/mx*100)+'%';d.title=i+'시: '+v+'분';return d}));
-  fill($('#users'),['순위','사용자','페널티(분)','credit(분)','독점(분)','경합(분)','회','알림'],
-    s.users.map(u=>[u.priority_rank,u.user,u.penalty_min,(u.credit_min>0?'+':'')+u.credit_min,u.exclusive_min,u.contested_min,u.sessions,u.violations]));
   $('#queue').textContent=s.queue.length?s.queue.map((q,i)=>(i+1)+'. '+q.user+' '+q.cmd).join(' / '):'없음';
   fill($('#heavy'),['GiB','사용자','시작','명령'],(s.heavy_mem_jobs||[]).map(j=>[j.peak_gib,j.user,j.start,(j.kind=='shared'?'':'[독점] ')+j.cmd]));
   fill($('#slow'),['분','사용자','시작','종료','명령'],s.slow_jobs.map(j=>[j.min,j.user,j.start,j.reason,j.cmd]));
