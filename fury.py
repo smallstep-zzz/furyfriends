@@ -20,6 +20,7 @@ GIB = 1 << 30
 MEM_START = float(os.environ.get("FURY_MEM_START_GIB", 120))  # 컨테이너 메모리가 이보다 크면 독점 시작을 기다린다
 MEM_WARN = float(os.environ.get("FURY_MEM_WARN_GIB", 80))     # 내 작업 트리 RSS가 이보다 크면 본인에게 안내
 MEM_ALL = float(os.environ.get("FURY_MEM_ALL_GIB", 180))      # 컨테이너 전체가 이보다 크면 대기자에게도 안내
+SHARED_LOG_GIB = 10  # 독점이 아닌 실행도 최대 메모리가 이 값 이상이면 기록
 SERVE_RE = r"furiosa-llm\s+serve|furiosa-serve|vllm|api_server"   # 환경변수 FURY_SERVE_RE 로 변경
 
 
@@ -208,6 +209,16 @@ def acquire(user, cmd, why="", quick=False):
         time.sleep(1)
 
 
+def wait_memory():
+    """컨테이너 메모리가 MEM_START 를 넘으면 내려갈 때까지 기다린다(거절하지 않는다)."""
+    n = 0
+    while (mem := cgroup_gib()) is not None and mem > MEM_START:
+        if n % 15 == 0:
+            print(f"fury: 컨테이너 메모리 {mem:.0f} GiB (기준 {MEM_START:.0f} GiB 초과). 내려가면 자동으로 시작합니다.", file=sys.stderr)
+        n += 1
+        time.sleep(1)
+
+
 def beat(pid, pgid, gib=0):
     with locked():
         st = load()
@@ -241,8 +252,10 @@ def run(a):
     if a.pause_serving and not sv:
         sys.exit(f'fury: {HOME}/serve.json 이 필요합니다. 예: {{"stop": "systemctl stop my-serve", "start": "systemctl start my-serve"}}')
     max_s = min(a.max, QUICK_MAX) * 60 if a.quick else a.max * 60
-    pid, p, reason, rc, paused = os.getpid(), None, "done", 0, False
+    pid, p, reason, rc, paused, peak, t0 = os.getpid(), None, "done", 0, False, 0.0, now()
     try:
+        if not a.exclusive and re.search(COMPILE_RE, " ".join(cmd)):
+            wait_memory()  # 컴파일은 독점하지 않지만 컨테이너 메모리가 높으면 내려갈 때까지 기다린다
         if a.exclusive:
             acquire(user, " ".join(cmd), a.why, a.quick)
             if sv:
@@ -261,15 +274,16 @@ def run(a):
                 break
             except subprocess.TimeoutExpired:
                 pass
+            gib = tree_gib(p.pid)
+            peak = max(peak, gib)
+            if gib > MEM_WARN and not warned:
+                warned = True
+                print(f"fury: 참고: 이 작업이 메모리 {gib:.0f} GiB를 쓰고 있어요. 컨테이너 한도(200 GiB)를 넘으면 모두의 작업이 "
+                      "종료될 수 있으니 동시에 여러 개를 돌리고 있다면 하나씩 돌려 주세요.", file=sys.stderr)
             if a.exclusive:
-                gib = tree_gib(p.pid)
                 if not beat(pid, p.pid, gib):
                     reason, rc = "revoked", 124
                     break
-                if gib > MEM_WARN and not warned:
-                    warned = True
-                    print(f"fury: 참고: 이 작업이 메모리 {gib:.0f} GiB를 쓰고 있어요. 컨테이너 한도(200 GiB)를 넘으면 모두의 작업이 "
-                          "종료될 수 있으니 동시에 여러 개를 돌리고 있다면 하나씩 돌려 주세요.", file=sys.stderr)
                 if now() - t0 > max_s and now() - last_nudge > 60 and load()["queue"]:
                     last_nudge = now()
                     print(f"fury: 예정 시간({max_s // 60}분)을 넘겼고 {len(load()['queue'])}명이 기다리고 있어요. "
@@ -290,6 +304,9 @@ def run(a):
             subprocess.run(sv["start"], shell=True)
         if a.exclusive:
             release(pid, reason)
+        elif peak >= SHARED_LOG_GIB:  # 독점이 아니어도 메모리를 많이 쓴 작업은 기록(페널티 없음)
+            log({"kind": "shared", "user": user, "start": t0, "end": now(), "dur": round(now() - t0),
+                 "cmd": " ".join(cmd), "peak_gib": round(peak, 1), "reason": reason})
     if reason != "done":
         print(f"fury: 독점 종료({reason}).", file=sys.stderr)
     return rc
@@ -341,9 +358,9 @@ def build_report(days=7, top=5):
     slow = [{"user": r["user"], "cmd": r["cmd"][:100], "min": m(r["dur"]), "contested_min": m(r["contested"]),
              "reason": r["reason"], "start": time.strftime("%m-%d %H:%M", time.localtime(r["start"]))}
             for r in sorted(ex, key=lambda r: -r["dur"])[:top]]
-    heavy = [{"user": r["user"], "cmd": r["cmd"][:100], "peak_gib": r["peak_gib"],
+    heavy = [{"user": r["user"], "cmd": r["cmd"][:100], "peak_gib": r["peak_gib"], "kind": r["kind"],
               "start": time.strftime("%m-%d %H:%M", time.localtime(r["start"]))}
-             for r in sorted((r for r in ex if r.get("peak_gib")), key=lambda r: -r["peak_gib"])[:top]]
+             for r in sorted((r for r in recs if r.get("kind") in ("exclusive", "shared") and r["end"] >= since and r.get("peak_gib")), key=lambda r: -r["peak_gib"])[:top]]
     h = st["holder"]
     return {"days": days, "me": user_of(os.getcwd()) or os.environ.get("FURY_USER"),
             "holder": {"user": h["user"], "cmd": h["cmd"][:100], "min": m(t - h["t"])} if h else None,
@@ -413,7 +430,7 @@ def cwd_user(pid):
 
 
 def proc_sample():
-    """{pid: (cpu틱, rss바이트, 사용자)}. 사용자는 프로세스 작업 폴더(/root/<이름>/...)로 구분하고, 그 밖은 None."""
+    """{pid: (cpu틱, rss바이트, 사용자, 부모pid, 명령줄)}. 사용자는 프로세스 작업 폴더(/root/<이름>/...)로 구분하고, 그 밖은 None."""
     page, out = os.sysconf("SC_PAGE_SIZE"), {}
     try:
         names = [d for d in os.listdir("/proc") if d.isdigit()]
@@ -425,7 +442,11 @@ def proc_sample():
             rss = int(Path(f"/proc/{d}/statm").read_text().split()[1]) * page
         except (OSError, IndexError, ValueError):
             continue
-        out[int(d)] = (int(f[11]) + int(f[12]), rss, cwd_user(d))
+        try:
+            cmd = Path(f"/proc/{d}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+        except OSError:
+            cmd = ""
+        out[int(d)] = (int(f[11]) + int(f[12]), rss, cwd_user(d), int(f[1]), cmd)
     return out
 
 
@@ -469,14 +490,31 @@ def machine():
     i1, t1 = cpu_total()
     s1, dt = proc_sample(), max(time.time() - w0, 0.1)
     hz = os.sysconf("SC_CLK_TCK")
-    users = {}
-    for pid, (tk, rss, u) in s1.items():
+    users, comp = {}, {}
+    rx = re.compile(os.environ.get("FURY_COMPILE_RE", COMPILE_RE))
+    roots = {pid for pid, v in s1.items() if rx.search(v[4]) and "fury.py" not in v[4]}
+    kids = {}
+    for pid, v in s1.items():
+        kids.setdefault(v[3], []).append(pid)
+    todo, in_compile = list(roots), set()
+    while todo:  # 컴파일러가 띄운 하위 프로세스(워커)까지 포함
+        x = todo.pop()
+        if x not in in_compile:
+            in_compile.add(x)
+            todo += kids.get(x, [])
+    for pid, (tk, rss, u, _pp, _cmd) in s1.items():
+        if pid in in_compile:
+            c = comp.setdefault(u or "(기타)", {"user": u or "(기타)", "cpu_cores": 0.0, "mem_gib": 0.0, "procs": 0})
+            c["cpu_cores"] += max(tk - s0.get(pid, (tk,))[0], 0) / hz / dt
+            c["mem_gib"] += rss / GIB
+            c["procs"] += 1
         e = users.setdefault(u or "(기타)", {"user": u or "(기타)", "cpu_cores": 0.0, "mem_gib": 0.0, "procs": 0})
         e["cpu_cores"] += max(tk - s0.get(pid, (tk,))[0], 0) / hz / dt
         e["mem_gib"] += rss / GIB
         e["procs"] += 1
     rows = sorted(users.values(), key=lambda e: -(e["cpu_cores"] + e["mem_gib"] / 20))
-    for e in rows:
+    crows = sorted(comp.values(), key=lambda e: -e["mem_gib"])
+    for e in rows + crows:
         e["cpu_cores"], e["mem_gib"] = round(e["cpu_cores"], 1), round(e["mem_gib"], 1)
     try:
         lim = Path("/sys/fs/cgroup/memory.max").read_text().strip()
@@ -487,7 +525,7 @@ def machine():
     return {"cpu_pct": round(100 * (1 - (i1 - i0) / (t1 - t0)), 1) if t1 > t0 else None, "cpus": os.cpu_count(),
             "mem_gib": round(cg, 1) if cg is not None else None, "mem_max_gib": round(mem_max, 1) if mem_max else None,
             "users": [e for e in rows if e["user"] != "(기타)" or e["cpu_cores"] >= 0.5 or e["mem_gib"] >= 2],
-            "npu": npu_status(), "npu_users": npu_users()}
+            "compile": crows, "npu": npu_status(), "npu_users": npu_users()}
 
 
 CHAT_KEEP, CHAT_MAX = 200, 200  # 보관 줄 수, 한 줄 최대 글자 수

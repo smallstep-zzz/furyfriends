@@ -53,13 +53,12 @@ async function tick(){
   $('#state').textContent=s.free?'바로 사용 가능':h?h.user+' 독점 중 ('+h.min+'분)':'순번 정리 중';
   $('#sub').textContent=h?h.cmd:'대기 '+s.queue.length+'명';
   const b=$('#badges');b.replaceChildren(
-    el('span','⚙ 컴파일 '+(s.activity.compile?'진행 중':'없음'),'badge'+(s.activity.compile?' on':'')),
     el('span','🌐 NPU 서빙 '+(s.activity.serving?'진행 중':'없음'),'badge'+(s.activity.serving?' on':'')),
     el('span','지금 시간대: '+s.congestion,'badge '+(s.congestion=='혼잡'?'hot':s.congestion=='한산'?'cool':'')));
   const m=s.machine||{},pc=(v,mx)=>v==null?'-':Math.round(v)+(mx?'/'+Math.round(mx):'');
   $('#load').replaceChildren(
-    el('span','CPU '+(m.cpu_pct==null?'-':m.cpu_pct+'%')+' ('+(m.cpus||'?')+'코어)','badge'+(m.cpu_pct>=80?' hot':'')),
-    el('span','메모리 '+pc(m.mem_gib,m.mem_max_gib)+' GiB','badge'+(m.mem_max_gib&&m.mem_gib/m.mem_max_gib>=.6?' hot':'')),
+    ...((m.compile||[]).length?m.compile.map(c=>el('span','⚙ '+c.user+' 컴파일: 메모리 '+c.mem_gib+' GiB · CPU '+c.cpu_cores+'코어','badge on')):[el('span','⚙ 컴파일 없음','badge')]),
+    el('span','서버 전체 메모리 '+pc(m.mem_gib,m.mem_max_gib)+' GiB','badge'+(m.mem_max_gib&&m.mem_gib/m.mem_max_gib>=.6?' hot':'')),
     el('span','NPU 사용 중: '+((m.npu_users||[]).join(', ')||'없음'),'badge'+((m.npu_users||[]).length?' on':'')));
   fill($('#who'),['사용자','CPU(코어)','메모리(GiB)','프로세스'],(m.users||[]).map(u=>[u.user,u.cpu_cores,u.mem_gib,u.procs]));
   $('#npu').replaceChildren(...(m.npu||[]).map(d=>{const c=d.cores.filter(x=>x!=null);
@@ -71,7 +70,7 @@ async function tick(){
   fill($('#users'),['순위','사용자','페널티(분)','credit(분)','독점(분)','경합(분)','회','알림'],
     s.users.map(u=>[u.priority_rank,u.user,u.penalty_min,(u.credit_min>0?'+':'')+u.credit_min,u.exclusive_min,u.contested_min,u.sessions,u.violations]));
   $('#queue').textContent=s.queue.length?s.queue.map((q,i)=>(i+1)+'. '+q.user+' '+q.cmd).join(' / '):'없음';
-  fill($('#heavy'),['GiB','사용자','시작','명령'],(s.heavy_mem_jobs||[]).map(j=>[j.peak_gib,j.user,j.start,j.cmd]));
+  fill($('#heavy'),['GiB','사용자','시작','명령'],(s.heavy_mem_jobs||[]).map(j=>[j.peak_gib,j.user,j.start,(j.kind=='shared'?'':'[독점] ')+j.cmd]));
   fill($('#slow'),['분','사용자','시작','종료','명령'],s.slow_jobs.map(j=>[j.min,j.user,j.start,j.reason,j.cmd]));
 }
 $('#sayf').onsubmit=async e=>{e.preventDefault();const i=$('#say'),v=i.value.trim();if(!v)return;i.value='';

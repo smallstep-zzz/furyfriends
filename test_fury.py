@@ -114,7 +114,22 @@ class T(unittest.TestCase):
             fury.say(argparse.Namespace(text=[f"hi {i}"]))
         s = fury.snapshot()
         self.assertEqual([c["text"] for c in s["chat"]], ["hi 0", "hi 1", "hi 2"])
-        self.assertEqual(set(s["machine"]), {"cpu_pct", "cpus", "mem_gib", "mem_max_gib", "users", "npu", "npu_users"})
+        self.assertEqual(set(s["machine"]), {"cpu_pct", "cpus", "mem_gib", "mem_max_gib", "users", "compile", "npu", "npu_users"})
+
+    def test_shared_run_logs_heavy_memory_without_penalty(self):
+        fury.SHARED_LOG_GIB = 0  # 임계값을 0으로 낮춰 기록 경로를 검사
+        fury.cgroup_gib = lambda: 1.0
+        os.environ["FURY_USER"] = "u1"
+        import argparse
+        a = argparse.Namespace(exclusive=False, quick=False, pause_serving=False, max=1, why="", cmd=["--", sys.executable, "-c", "b=bytearray(300<<20);import time;time.sleep(6)"])
+        fury.BEAT = 1
+        fury.tree_gib = lambda pid: 3.0  # /proc 이 없는 환경(mac)에서도 시험
+        self.assertEqual(fury.run(a), 0)
+        r = [x for x in fury.records() if x.get("kind") == "shared"]
+        self.assertEqual(len(r), 1)
+        self.assertNotIn("weight", r[0])
+        self.assertEqual(fury.score("u1"), 0)
+        self.assertEqual(fury.build_report()["heavy_mem_jobs"][0]["kind"], "shared")
 
     def test_end_to_end(self):
         env = {**os.environ, "FURY_HOME": self.d, "FURY_USER": "u1", "FURY_YIELD": "0"}
