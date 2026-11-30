@@ -29,6 +29,10 @@ h2{font-size:14px;margin:22px 0 6px;opacity:.7}
 <div class=top><div class=dot id=dot></div><div><div id=state>...</div><div id=sub></div></div><button id=info aria-expanded=false>ⓘ info</button></div>
 <div id=about>FuryFriends는 여러 명이 함께 쓰는 NPU 서버에서 컴파일·성능 측정 같은 무거운 작업을 순번제로 돌려, 서로 막히지 않고 공평하게 쓰도록 조율합니다.</div>
 <div class=row id=badges></div>
+<h2>지금 서버 사용 현황</h2><div class=row id=load></div><table id=who></table><div id=npu style="margin-top:8px"></div>
+<h2>워키토키 (한 줄 메시지, 모두의 대시보드에 표시)</h2>
+<form id=sayf style="display:flex;gap:6px"><input id=say maxlength=200 placeholder="예: 10분 뒤 컴파일 시작해요" style="flex:1;padding:7px;border-radius:8px;border:1px solid #8886;background:none;color:inherit"><button>보내기</button></form>
+<div id=chat style="margin-top:8px;font-size:14px"></div>
 <h2>시간대별 독점 사용량 (최근 14일, 빨강 = 지금)</h2><div class=bars id=bars></div>
 <h2>사용자 (우선순위순, credit + = 혜택)</h2><table id=users></table>
 <h2>대기열</h2><div id=queue></div>
@@ -52,6 +56,16 @@ async function tick(){
     el('span','⚙ 컴파일 '+(s.activity.compile?'진행 중':'없음'),'badge'+(s.activity.compile?' on':'')),
     el('span','🌐 NPU 서빙 '+(s.activity.serving?'진행 중':'없음'),'badge'+(s.activity.serving?' on':'')),
     el('span','지금 시간대: '+s.congestion,'badge '+(s.congestion=='혼잡'?'hot':s.congestion=='한산'?'cool':'')));
+  const m=s.machine||{},pc=(v,mx)=>v==null?'-':Math.round(v)+(mx?'/'+Math.round(mx):'');
+  $('#load').replaceChildren(
+    el('span','CPU '+(m.cpu_pct==null?'-':m.cpu_pct+'%')+' ('+(m.cpus||'?')+'코어)','badge'+(m.cpu_pct>=80?' hot':'')),
+    el('span','메모리 '+pc(m.mem_gib,m.mem_max_gib)+' GiB','badge'+(m.mem_max_gib&&m.mem_gib/m.mem_max_gib>=.6?' hot':'')),
+    el('span','NPU 사용 중: '+((m.npu_users||[]).join(', ')||'없음'),'badge'+((m.npu_users||[]).length?' on':'')));
+  fill($('#who'),['사용자','CPU(코어)','메모리(GiB)','프로세스'],(m.users||[]).map(u=>[u.user,u.cpu_cores,u.mem_gib,u.procs]));
+  $('#npu').replaceChildren(...(m.npu||[]).map(d=>{const c=d.cores.filter(x=>x!=null);
+    return el('span',d.device+(d.alive?'':' ✖')+' 메모리 '+d.mem_used+'/'+d.mem_total+' GiB, 코어 '+(c.length?c.map(x=>x+'%').join(' '):'유휴'),'badge')}));
+  $('#chat').replaceChildren(...(s.chat||[]).slice().reverse().map(c=>{const d=new Date(c.t*1000);
+    return el('div',d.toTimeString().slice(0,5)+'  '+c.user+': '+c.text)}));
   const mx=Math.max(1,...s.hour_load);$('#bars').replaceChildren(...s.hour_load.map((v,i)=>{
     const d=el('div',null,i==s.hour?'cur':'');d.style.height=(v/mx*100)+'%';d.title=i+'시: '+v+'분';return d}));
   fill($('#users'),['순위','사용자','페널티(분)','credit(분)','독점(분)','경합(분)','회','알림'],
@@ -60,6 +74,9 @@ async function tick(){
   fill($('#heavy'),['GiB','사용자','시작','명령'],(s.heavy_mem_jobs||[]).map(j=>[j.peak_gib,j.user,j.start,j.cmd]));
   fill($('#slow'),['분','사용자','시작','종료','명령'],s.slow_jobs.map(j=>[j.min,j.user,j.start,j.reason,j.cmd]));
 }
+$('#sayf').onsubmit=async e=>{e.preventDefault();const i=$('#say'),v=i.value.trim();if(!v)return;i.value='';
+  const r=await fetch('/say',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:v})});
+  const j=await r.json();if(!j.ok)$('#meta').textContent='⚠ 전송 실패: '+j.error;};
 $('#info').onclick=()=>{const a=$('#about'),o=a.style.display!='block';a.style.display=o?'block':'none';$('#info').setAttribute('aria-expanded',o)};
 tick();setInterval(tick,3000);
 </script>"""
@@ -67,10 +84,24 @@ tick();setInterval(tick,3000);
 state = {"data": None, "updated": 0, "error": "첫 조회 중..."}
 
 
-def poll(host, cmd, interval):
-    argv = cmd.split() if host == "local" else [
+def ssh_argv(host, cmd):
+    return cmd.split() if host == "local" else [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o", "ControlMaster=auto",
         "-o", "ControlPath=~/.ssh/fury-%C", "-o", "ControlPersist=60", host, cmd]
+
+
+def send_say(text):
+    """한 줄 메시지를 서버의 fury say 로 보낸다(본문은 표준입력으로 넘겨 따옴표 문제가 없다)."""
+    cfg = state["cfg"]
+    cmd = f"cd /root/{cfg['user']} && fury say -" if cfg.get("user") else "fury say -"
+    r = subprocess.run(ssh_argv(cfg["host"], cmd) if cfg["host"] != "local" else cfg["say"].split(),
+                       input=text, capture_output=True, text=True, timeout=20)
+    if r.returncode:
+        raise RuntimeError((r.stderr.strip().splitlines() or [f"종료코드 {r.returncode}"])[-1])
+
+
+def poll(host, cmd, interval):
+    argv = ssh_argv(host, cmd)
     while True:
         try:
             r = subprocess.run(argv, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
@@ -94,6 +125,26 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def do_POST(self):
+        ok, err = False, "잘못된 요청"
+        origin = self.headers.get("Origin")
+        if self.path == "/say" and self.headers.get("Content-Type", "").startswith("application/json") \
+                and origin in (None, f"http://127.0.0.1:{self.server.server_port}"):
+            try:
+                n = min(int(self.headers.get("Content-Length", 0)), 2000)
+                text = str(json.loads(self.rfile.read(n))["text"]).strip()[:200]
+                if text:
+                    send_say(text)
+                    ok, err = True, ""
+            except Exception as e:
+                err = str(e)[:150]
+        body = json.dumps({"ok": ok, "error": err}, ensure_ascii=False).encode()
+        self.send_response(200 if ok else 400)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def log_message(self, *_):
         pass
 
@@ -106,11 +157,17 @@ if __name__ == "__main__":
     ap.add_argument("--cmd", default="fury snapshot", help="서버에서 실행할 명령")
     ap.add_argument("--no-open", action="store_true")
     a = ap.parse_args()
+    saved = {}
+    try:
+        saved = json.loads(open(os.path.expanduser("~/.furyfriends.json")).read())
+    except (OSError, ValueError):
+        pass
     if not a.host:
-        try:
-            a.host = json.loads(open(os.path.expanduser("~/.furyfriends.json")).read())["host"]
-        except (OSError, ValueError, KeyError):
+        a.host = saved.get("host")
+        if not a.host:
             ap.error("서버를 알 수 없습니다. 먼저 python3 fury_setup.py 를 실행하거나 호스트를 지정하세요.")
+    state["cfg"] = {"host": a.host, "user": saved.get("user") if saved.get("host") == a.host else None,
+                    "say": a.cmd.replace("snapshot", "say -")}
     threading.Thread(target=poll, args=(a.host, a.cmd, a.interval), daemon=True).start()
     url = f"http://127.0.0.1:{a.port}"
     print(f"FuryFriends 대시보드: {url}  ({a.interval}초마다 {a.host} 조회, Ctrl-C로 종료)")

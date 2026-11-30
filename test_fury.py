@@ -107,6 +107,15 @@ class T(unittest.TestCase):
     def test_tree_gib_counts_children(self):
         self.assertGreater(fury.tree_gib(os.getpid()) + (0 if os.path.isdir("/proc") else 1), 0)
 
+    def test_say_keeps_last_and_snapshot_has_machine(self):
+        import argparse
+        os.environ["FURY_USER"] = "u1"
+        for i in range(3):
+            fury.say(argparse.Namespace(text=[f"hi {i}"]))
+        s = fury.snapshot()
+        self.assertEqual([c["text"] for c in s["chat"]], ["hi 0", "hi 1", "hi 2"])
+        self.assertEqual(set(s["machine"]), {"cpu_pct", "cpus", "mem_gib", "mem_max_gib", "users", "npu", "npu_users"})
+
     def test_end_to_end(self):
         env = {**os.environ, "FURY_HOME": self.d, "FURY_USER": "u1", "FURY_YIELD": "0"}
         run = lambda *c: subprocess.run([sys.executable, str(HERE / "fury.py"), "run", *c], env=env, cwd=self.d).returncode

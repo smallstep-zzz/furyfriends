@@ -405,12 +405,124 @@ def hour_load(recs, days=14):
     return h
 
 
+def cwd_user(pid):
+    try:
+        return user_of(os.readlink(f"/proc/{pid}/cwd"))
+    except OSError:
+        return None
+
+
+def proc_sample():
+    """{pid: (cpu틱, rss바이트, 사용자)}. 사용자는 프로세스 작업 폴더(/root/<이름>/...)로 구분하고, 그 밖은 None."""
+    page, out = os.sysconf("SC_PAGE_SIZE"), {}
+    try:
+        names = [d for d in os.listdir("/proc") if d.isdigit()]
+    except OSError:
+        return out
+    for d in names:
+        try:
+            f = Path(f"/proc/{d}/stat").read_text().rsplit(")", 1)[1].split()
+            rss = int(Path(f"/proc/{d}/statm").read_text().split()[1]) * page
+        except (OSError, IndexError, ValueError):
+            continue
+        out[int(d)] = (int(f[11]) + int(f[12]), rss, cwd_user(d))
+    return out
+
+
+def cpu_total():
+    try:
+        v = [int(x) for x in Path("/proc/stat").read_text().splitlines()[0].split()[1:]]
+        return v[3] + v[4], sum(v)  # idle(+iowait), total
+    except (OSError, ValueError, IndexError):
+        return 0, 0
+
+
+def npu_status():
+    """furiosa-smi status 표를 파싱: [{device, alive, mem_used, mem_total, cores:[% 또는 None]}]. 도구가 없으면 []."""
+    try:
+        out = subprocess.run(["furiosa-smi", "status"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    devs = []
+    for blk in re.split(r"^\+[-+]*\+$", out, flags=re.M):  # 표의 한 칸(장치 하나)이 여러 줄이라 구분선 단위로 자른다
+        m = re.search(r"\|\s*(\w+)\s*\|\s*(npu\d+)\s*\|\s*(\w+)\s*\|\s*([\d.]+)/([\d.]+) GiB", blk)
+        if m:
+            cores = [float(c[1]) if c[1] else None for c in re.finditer(r"Core \d+:\s*([\d.]+)?", blk)]
+            devs.append({"device": m[2], "alive": m[3] == "alive", "mem_used": float(m[4]), "mem_total": float(m[5]), "cores": cores})
+    return devs
+
+
+def npu_users():
+    """furiosa-smi ps 에 나오는 PID의 사용자(작업 폴더 기준)."""
+    try:
+        out = subprocess.run(["furiosa-smi", "ps"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return sorted({cwd_user(m[1]) or "?" for m in re.finditer(r"\|\s*(\d+)\s*\|", out)})
+
+
+def machine():
+    """지금 서버를 누가 어떻게 쓰는지: CPU(코어 수), 메모리, 사용자별, NPU. 0.5초 간격 두 번 샘플링."""
+    i0, t0 = cpu_total()
+    s0, w0 = proc_sample(), time.time()
+    time.sleep(0.5)
+    i1, t1 = cpu_total()
+    s1, dt = proc_sample(), max(time.time() - w0, 0.1)
+    hz = os.sysconf("SC_CLK_TCK")
+    users = {}
+    for pid, (tk, rss, u) in s1.items():
+        e = users.setdefault(u or "(기타)", {"user": u or "(기타)", "cpu_cores": 0.0, "mem_gib": 0.0, "procs": 0})
+        e["cpu_cores"] += max(tk - s0.get(pid, (tk,))[0], 0) / hz / dt
+        e["mem_gib"] += rss / GIB
+        e["procs"] += 1
+    rows = sorted(users.values(), key=lambda e: -(e["cpu_cores"] + e["mem_gib"] / 20))
+    for e in rows:
+        e["cpu_cores"], e["mem_gib"] = round(e["cpu_cores"], 1), round(e["mem_gib"], 1)
+    try:
+        lim = Path("/sys/fs/cgroup/memory.max").read_text().strip()
+        mem_max = int(lim) / GIB if lim.isdigit() else None
+    except OSError:
+        mem_max = None
+    cg = cgroup_gib()
+    return {"cpu_pct": round(100 * (1 - (i1 - i0) / (t1 - t0)), 1) if t1 > t0 else None, "cpus": os.cpu_count(),
+            "mem_gib": round(cg, 1) if cg is not None else None, "mem_max_gib": round(mem_max, 1) if mem_max else None,
+            "users": [e for e in rows if e["user"] != "(기타)" or e["cpu_cores"] >= 0.5 or e["mem_gib"] >= 2],
+            "npu": npu_status(), "npu_users": npu_users()}
+
+
+CHAT_KEEP, CHAT_MAX = 200, 200  # 보관 줄 수, 한 줄 최대 글자 수
+
+
+def say(a):
+    """워키토키: 한 줄 메시지를 남긴다. 다른 사람의 대시보드에 뜬다. '-' 이면 표준입력에서 읽는다."""
+    text = (sys.stdin.read() if a.text == ["-"] else " ".join(a.text)).strip().replace("\n", " ")[:CHAT_MAX]
+    if not text:
+        sys.exit("사용법: fury say <한 줄 메시지>")
+    user = whoami()
+    with locked():
+        f = HOME / "chat.jsonl"
+        lines = (f.read_text().splitlines() if f.exists() else [])[-(CHAT_KEEP - 1):]
+        lines.append(json.dumps({"t": round(now()), "user": user, "text": text}, ensure_ascii=False))
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text("\n".join(lines) + "\n")
+        os.replace(tmp, f)
+    print(f"fury: 전달했어요. ({user}: {text})")
+    return 0
+
+
+def chat_recent(n=15):
+    try:
+        return [json.loads(x) for x in (HOME / "chat.jsonl").read_text().splitlines()[-n:]]
+    except (OSError, ValueError):
+        return []
+
+
 def snapshot():
     r = build_report()
     hl = hour_load(records())
     cur, avg = time.localtime().tm_hour, sum(hl) / 24
     ratio = hl[cur] / avg if avg else 0
-    r.update(free=r["holder"] is None and not r["queue"], activity=activity(), hour=cur,
+    r.update(free=r["holder"] is None and not r["queue"], activity=activity(), machine=machine(), chat=chat_recent(), hour=cur,
              hour_load=[round(x / 60, 1) for x in hl], congestion="자료부족" if sum(hl) < 3600 else "혼잡" if ratio >= 1.5 else "한산" if ratio < 0.5 else "보통")
     return r
 
@@ -522,6 +634,8 @@ def main(argv=None):
     u.add_argument("--days", type=int, default=7)
     u.add_argument("--user")
     sub.add_parser("snapshot", help="현황 전체를 JSON으로 (fury_dashboard.py 가 사용)")
+    s = sub.add_parser("say", help="한 줄 메시지를 남긴다(다른 사람 대시보드에 표시)")
+    s.add_argument("text", nargs="+")
     for n in ("status", "disk", "audit"):
         sub.add_parser(n)
     p = sub.add_parser("report", help="사용자별 사용량/점수, 오래 걸린 작업")
@@ -532,7 +646,7 @@ def main(argv=None):
     if a.c in ("run", "status", "brief", "snapshot"):
         auto_audit()
     return {"run": run, "status": status, "disk": disk, "audit": audit, "report": report,
-            "brief": brief, "usage": usage, "snapshot": snap}[a.c](a)
+            "brief": brief, "usage": usage, "snapshot": snap, "say": say}[a.c](a)
 
 
 if __name__ == "__main__":
