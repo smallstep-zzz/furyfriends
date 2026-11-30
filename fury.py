@@ -62,12 +62,20 @@ def records():
 
 
 def cgroup_gib():
-    """컨테이너(cgroup) 전체 메모리 사용량(GiB). 읽을 수 없으면 None."""
-    for f in ("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory/memory.usage_in_bytes"):
+    """컨테이너(cgroup) 메모리 사용량(GiB). 회수 가능한 파일 캐시는 뺀다(memory.current 는 캐시를 포함해서 한도에 가깝게 보이지만, 부족하면 커널이 알아서 비운다).
+    tmpfs(shmem)는 비워지지 않으므로 남긴다. 읽을 수 없으면 None."""
+    for cur, stat, key in (("/sys/fs/cgroup/memory.current", "/sys/fs/cgroup/memory.stat", "file"),
+                           ("/sys/fs/cgroup/memory/memory.usage_in_bytes", "/sys/fs/cgroup/memory/memory.stat", "total_cache")):
         try:
-            return int(Path(f).read_text()) / GIB
+            used = int(Path(cur).read_text())
         except (OSError, ValueError):
+            continue
+        try:
+            kv = dict(l.split()[:2] for l in Path(stat).read_text().splitlines() if l.strip())
+            used -= max(int(kv[key]) - int(kv.get("shmem", kv.get("total_shmem", 0))), 0)
+        except (OSError, ValueError, KeyError):
             pass
+        return max(used, 0) / GIB
     return None
 
 
