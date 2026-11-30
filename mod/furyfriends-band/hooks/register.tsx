@@ -54,19 +54,19 @@ const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 export const register: Register = on => {
   on('command.run', { command: 'say' }, async ($, e) => {
     const text = e.args.trim().replace(/\s+/g, ' ').slice(0, 200)
-    if (!text) return { text: '사용법: /say 한 줄 메시지 (같이 쓰는 사람들의 FuryFriends 화면에 뜹니다)' }
+    if (!text) return { isTextDisplayOnly: true, text: '사용법: /say 한 줄 메시지 (같이 쓰는 사람들의 FuryFriends 화면에 뜹니다)' }
     try {
       const home = (await $.process.run(['printenv', 'HOME'])).stdout.trim()
       const conf: { host: string; user: string } = JSON.parse(await $.fs.read(`${home}/.furyfriends.json`))
-      if (!SAFE.test(conf.host) || !SAFE.test(conf.user)) return { text: '~/.furyfriends.json 값이 올바르지 않습니다' }
+      if (!SAFE.test(conf.host) || !SAFE.test(conf.user)) return { isTextDisplayOnly: true, text: '~/.furyfriends.json 값이 올바르지 않습니다' }
       const r = await $.process.run(
         ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'ControlMaster=auto', '-o', `ControlPath=${home}/.ssh/fury-%C`,
           '-o', 'ControlPersist=60', conf.host, `cd /root/${conf.user} && (fury say ${q(text)} || python3 /root/.furyfriends/fury.py say ${q(text)})`],
         { timeoutMs: 20000 },
       )
-      return { text: r.exitCode === 0 ? `전달했어요: ${text}` : `전달하지 못했어요: ${r.stderr.trim().split('\n').pop() ?? r.exitCode}` }
+      return { isTextDisplayOnly: true, text: r.exitCode === 0 ? `전달했어요: ${text}` : `전달하지 못했어요: ${r.stderr.trim().split('\n').pop() ?? r.exitCode}` }
     } catch {
-      return { text: `아직 설정이 없습니다. ${INSTALL}` }
+      return { isTextDisplayOnly: true, text: `아직 설정이 없습니다. ${INSTALL}` }
     }
   })
 
