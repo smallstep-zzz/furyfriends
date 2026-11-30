@@ -40,10 +40,6 @@ const format = (s: Snap, now: number): string => {
   return `${dot} FuryFriends ${state}${queue}${act}${load} · 시간대 ${s.congestion}${talk}`
 }
 
-// 워키토키 버튼이 보여 줄 최근 메시지 5개 (몇 분 전 보낸사람: 내용)
-const chatText = (s: Snap, now: number): string =>
-  (s.chat ?? []).slice(-5).map(c => `${Math.max(0, Math.round((now / 1000 - c.t) / 60))}분 전 ${c.user}: ${c.text}`).join('\n')
-
 const INSTALL = 'AI에게 "https://github.com/smallstep-zzz/furyfriends 를 설치해서 써줘"라고 하세요'
 
 // 사람이 할 일이 있으면 그 말로, 일시적인 문제면 자동 재시도 중이라고 알린다
@@ -77,7 +73,6 @@ export const register: Register = on => {
   })
 
   let lastGood: { text: string; at: number } | null = null
-  let lastChat = ''
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'say', description: '같이 쓰는 사람들에게 한 줄 메시지 보내기 (FuryFriends)', argumentHint: '<한 줄 메시지>' })
@@ -114,9 +109,7 @@ export const register: Register = on => {
             { timeoutMs: 25000 },
           )
           if (r.exitCode !== 0) throw new Error(r.stderr.trim().split('\n').pop() || `ssh 종료코드 ${r.exitCode}`)
-          const snap: Snap = JSON.parse(r.stdout)
-          text = format(snap, now)
-          lastChat = chatText(snap, now)
+          text = format(JSON.parse(r.stdout), now)
           lastGood = { text, at: now }
           ok = true
         } catch (err) {
@@ -126,7 +119,7 @@ export const register: Register = on => {
             ? `${lastGood.text} · ⚠ ${Math.round((now - lastGood.at) / 1000)}초 전 정보 (${why})`
             : `🔌 FuryFriends: ${why}`
         }
-        await update($, row, () => ({ text, chat: lastChat }))
+        await update($, row, () => ({ text }))
         return ok
       }
 
@@ -154,8 +147,6 @@ export const register: Register = on => {
     return (
       <Box>
         <Text>{current.text} </Text>
-        <Button key="talk" label="💬 워키토키" onPress={() => { $.ui.toast(current.chat || '아직 메시지가 없습니다', { timeoutMs: 8000 }); void $.prompt.fill({ text: '/say ' }) }} />
-        <Text> </Text>
         <Button key="info" label="ⓘ" onPress={() => $.ui.toast(INTRO)} />
       </Box>
     )

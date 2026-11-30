@@ -1,4 +1,4 @@
-export type Row = { text: string; chat?: string }
+export type Row = { text: string }
 
 declare module 'claude-code' {
   interface PluginState {
