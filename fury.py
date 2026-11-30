@@ -10,7 +10,6 @@ UNCONTESTED_W = 0.25   # 경합 없던 시간의 가중치
 VIOLATION_SEC = float(os.environ.get("FURY_VIOLATION_SEC", 0))  # 배려 알림 1건의 페널티(초). 기본 0 = 기록만 (신뢰 기반)
 STALE = 30             # 하트비트가 이 시간(초) 끊기면 점유 회수
 BEAT = 5
-SHARED_MAX = 600       # 공유(가벼운) 실행이 이보다 길면 알림
 YIELD = float(os.environ.get("FURY_YIELD", 5))  # 독점 시작 전, 다른 요청이 오는지 기다려 주는 시간(초)
 LONG, LONG_W = 1800, 1.2  # 독점 30분 초과분은 페널티 1.2배
 QUICK_MAX = 5          # --quick 독점의 최대 분
@@ -355,7 +354,7 @@ def run(a):
         emit(a, "start", user, cmd)
         if a.exclusive:
             beat(pid, p.pid)
-        flagged, last_nudge, warned = False, 0, False
+        last_nudge, warned = 0, False
         while True:
             try:
                 rc = p.wait(timeout=BEAT)
@@ -378,9 +377,6 @@ def run(a):
                     last_nudge = now()
                     print(f"fury: 예정 시간({max_s // 60}분)을 넘겼고 {len(load()['queue'])}명이 기다리고 있어요. "
                           "마무리를 부탁드려요. (강제 종료하지 않습니다)", file=sys.stderr)
-            elif not flagged and now() - t0 > SHARED_MAX:
-                flagged = True
-                violation(user, f"{SHARED_MAX // 60}분 넘게 도는 작업이에요: {' '.join(cmd)[:60]} (무거운 작업이면 -x 를 쓰면 서로 편해요)")
     except BaseException:
         reason = "interrupted"
         raise
