@@ -121,7 +121,7 @@ class T(unittest.TestCase):
         fury.cgroup_gib = lambda: 1.0
         os.environ["FURY_USER"] = "u1"
         import argparse
-        a = argparse.Namespace(exclusive=False, quick=False, pause_serving=False, no_queue=False, on_start=None, on_done=None, status_file=None, say=False, max=1, why="", cmd=["--", sys.executable, "-c", "b=bytearray(300<<20);import time;time.sleep(6)"])
+        a = argparse.Namespace(exclusive=False, quick=False, pause_serving=False, no_queue=False, on_start=None, on_done=None, status_file=None, say=False, light=False, max=1, why="", cmd=["--", sys.executable, "-c", "b=bytearray(300<<20);import time;time.sleep(6)"])
         fury.BEAT = 1
         fury.tree_gib = lambda pid: 3.0  # /proc 이 없는 환경(mac)에서도 시험
         self.assertEqual(fury.run(a), 0)
@@ -141,6 +141,40 @@ class T(unittest.TestCase):
             self.assertEqual(p.wait(30), 0)
         self.assertEqual(mark.read_text().split(), ["start", "end", "start", "end"])  # 겹치지 않음
         self.assertEqual(fury.lanes_view(), [])
+
+    def test_light_lane_one_at_a_time_and_separate_from_compile_lane(self):
+        env = {**os.environ, "FURY_HOME": self.d, "FURY_USER": "u1"}
+        mark = Path(self.d) / "lmarks"
+        script = f"echo start >> {mark}; sleep 2; echo end >> {mark}"
+        cmd = [sys.executable, str(HERE / "fury.py"), "run", "--light", "--", "sh", "-c", script]
+        ps = [subprocess.Popen(cmd, env=env, cwd=self.d, stderr=subprocess.DEVNULL) for _ in range(2)]
+        for p in ps:
+            self.assertEqual(p.wait(30), 0)
+        self.assertEqual(mark.read_text().split(), ["start", "end", "start", "end"])  # 가벼운 줄도 겹치지 않음
+        self.assertEqual(fury.lanes_view(), [])
+        # 컴파일 줄이 도는 동안에도 가벼운 줄은 기다리지 않는다
+        slow = subprocess.Popen([sys.executable, str(HERE / "fury.py"), "run", "--", "sh", "-c", "sleep 4  # compile"], env=env, cwd=self.d, stderr=subprocess.DEVNULL)
+        time.sleep(1.5)
+        t = time.time()
+        self.assertEqual(subprocess.run([sys.executable, str(HERE / "fury.py"), "run", "--light", "--", "true"], env=env, cwd=self.d).returncode, 0)
+        self.assertLess(time.time() - t, 3)
+        slow.wait(30)
+
+    def test_light_over_limit_warns_and_logs_without_penalty(self):
+        import argparse
+        os.environ["FURY_USER"] = "u1"
+        fury.LIGHT_GIB, fury.BEAT = 1, 1
+        fury.tree_gib = lambda pid: 3.0
+        a = argparse.Namespace(exclusive=False, quick=False, pause_serving=False, no_queue=False, light=True, on_start=None, on_done=None, status_file=None, say=False, max=1, why="", cmd=["--", sys.executable, "-c", "import time;time.sleep(3)"])
+        self.assertEqual(fury.run(a), 0)
+        r = [x for x in fury.records() if x.get("kind") == "light_over"]
+        self.assertEqual(len(r), 1)
+        self.assertEqual(fury.score("u1"), 0)
+
+    def test_light_with_exclusive_is_refused(self):
+        env = {**os.environ, "FURY_HOME": self.d, "FURY_USER": "u1"}
+        r = subprocess.run([sys.executable, str(HERE / "fury.py"), "run", "-x", "--light", "--", "true"], env=env, cwd=self.d, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
 
     def test_events_callbacks_status_file_and_say(self):
         env = {**os.environ, "FURY_HOME": self.d, "FURY_USER": "u1", "FURY_YIELD": "0"}
