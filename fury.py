@@ -19,6 +19,8 @@ GIB = 1 << 30
 MEM_START = float(os.environ.get("FURY_MEM_START_GIB", 120))  # 컨테이너 메모리가 이보다 크면 독점 시작을 기다린다
 MEM_WARN = float(os.environ.get("FURY_MEM_WARN_GIB", 80))     # 내 작업 트리 RSS가 이보다 크면 본인에게 안내
 MEM_ALL = float(os.environ.get("FURY_MEM_ALL_GIB", 180))      # 컨테이너 전체가 이보다 크면 대기자에게도 안내
+LIGHT_GIB, LIGHT_MIN = 5, 5   # --light(가벼운 줄) 기준: 메모리 GiB, 시간(분). 넘기면 안내만 하고 기록(강제 종료 없음)
+LIGHT_SUFFIX = ":light"       # 가벼운 줄은 컴파일 줄과 따로, 같은 사람 기준 키 뒤에 이 접미사를 붙여 구분
 SHARED_LOG_GIB = 10  # 독점이 아닌 실행도 최대 메모리가 이 값 이상이면 기록
 SERVE_RE = r"furiosa-llm\s+serve|furiosa-serve|vllm|api_server"   # 환경변수 FURY_SERVE_RE 로 변경
 
@@ -342,14 +344,20 @@ def run(a):
     if a.pause_serving and not sv:
         sys.exit(f'fury: {HOME}/serve.json 이 필요합니다. 예: {{"stop": "systemctl stop my-serve", "start": "systemctl start my-serve"}}')
     max_s = min(a.max, QUICK_MAX) * 60 if a.quick else a.max * 60
+    if a.light and a.exclusive:
+        sys.exit("fury: --light 는 -x 와 함께 쓸 수 없습니다.")
     pid, p, reason, rc, paused, peak, t0, lane = os.getpid(), None, "done", 0, False, 0.0, now(), False
+    light = a.light
+    key = user + LIGHT_SUFFIX if light else user  # 줄 키: 컴파일 줄은 사용자 이름, 가벼운 줄은 이름:light
+    over = False
     try:
-        lane = not a.exclusive and not a.no_queue and bool(re.search(COMPILE_RE, " ".join(cmd)))
+        lane = not a.exclusive and not a.no_queue and (light or bool(re.search(COMPILE_RE, " ".join(cmd))))
         if lane or a.exclusive:
             emit(a, "queued", user, cmd)
         if lane:
-            lane_acquire(user, " ".join(cmd))
-            wait_memory()  # 컴파일은 독점하지 않지만 컨테이너 메모리가 높으면 내려갈 때까지 기다린다
+            lane_acquire(key, " ".join(cmd))
+            if not light:  # 가벼운 줄은 작아서 컨테이너 메모리 대기를 하지 않는다
+                wait_memory()  # 컴파일은 독점하지 않지만 컨테이너 메모리가 높으면 내려갈 때까지 기다린다
         if a.exclusive:
             acquire(user, " ".join(cmd), a.why, a.quick)
             if sv:
@@ -372,7 +380,12 @@ def run(a):
             gib = tree_gib(p.pid)
             peak = max(peak, gib)
             if lane:
-                lane_beat(user, pid)
+                lane_beat(key, pid)
+            if light and not over and (gib > LIGHT_GIB or now() - t0 > LIGHT_MIN * 60):
+                over = True
+                print(f"fury: 가벼운 줄 기준({LIGHT_GIB} GiB, {LIGHT_MIN}분)을 넘었어요(메모리 {gib:.1f} GiB, {round(now() - t0)}초). "
+                      "강제 종료하지는 않지만 다음부터는 --light 없이 `fury run --`으로 시켜 주세요.", file=sys.stderr)
+                log({"kind": "light_over", "user": user, "start": t0, "end": now(), "cmd": " ".join(cmd), "peak_gib": round(gib, 1)})
             if gib > MEM_WARN and not warned:
                 warned = True
                 print(f"fury: 참고: 이 작업이 메모리 {gib:.0f} GiB를 쓰고 있어요. 컨테이너 한도(200 GiB)를 넘으면 모두의 작업이 "
@@ -397,7 +410,7 @@ def run(a):
         if paused:  # 서빙 재개는 점유를 반환하기 전에 해서, 다음 사용자와 NPU가 겹치지 않게 한다
             subprocess.run(sv["start"], shell=True)
         if lane:
-            lane_release(user, pid)
+            lane_release(key, pid)
         if a.exclusive:
             release(pid, reason)
         elif peak >= SHARED_LOG_GIB:  # 독점이 아니어도 메모리를 많이 쓴 작업은 기록(페널티 없음)
@@ -419,7 +432,7 @@ def status(a):
     h = st["holder"]
     print(f"독점 중: {h['user']} ({round(now() - h['t'])}초, {h['cmd'][:60]})" if h else "독점 중: 없음 (바로 -x 사용 가능)")
     for l in lanes_view():
-        print(f"컴파일 줄: {l['user']} 실행 {l['running'] or '없음'} ({l['min']}분), 대기 {len(l['waiting'])}개")
+        print(f"{'가벼운 줄' if l['user'].endswith(LIGHT_SUFFIX) else '컴파일 줄'}: {l['user'].removesuffix(LIGHT_SUFFIX)} 실행 {l['running'] or '없음'} ({l['min']}분), 대기 {len(l['waiting'])}개")
     for i, q in enumerate(sorted(st["queue"], key=lambda x: (score(x["user"], recs), x["t"])), 1):
         print(f"대기 {i}: {q['user']} ({q['cmd'][:60]})")
     print("페널티(분, 낮을수록 우선):")
@@ -784,6 +797,7 @@ def main(argv=None):
     r.add_argument("--on-done", help="작업이 끝났을 때 실행할 셸 명령 (FURY_RC, FURY_OK, FURY_SECONDS, FURY_REASON, FURY_PEAK_GIB 추가)")
     r.add_argument("--status-file", help="queued/start/done 상태를 이 경로에 JSON으로 계속 덮어쓴다(폴링용)")
     r.add_argument("--say", action="store_true", help="시작과 끝을 워키토키로 같이 쓰는 사람들에게 알린다")
+    r.add_argument("--light", action="store_true", help=f"가벼운 작업(메모리 {LIGHT_GIB} GiB 이하, {LIGHT_MIN}분 이내, 예: 연산 하나짜리 점검 컴파일). 컴파일 줄과 따로, 같은 사람은 한 번에 하나씩")
     r.add_argument("--no-queue", action="store_true", help="컴파일이어도 내 줄서기(한 번에 하나씩)를 건너뜀")
     r.add_argument("--pause-serving", action="store_true", help="독점 동안 서빙을 내리고 끝나면 다시 올림 (serve.json 필요)")
     r.add_argument("cmd", nargs=argparse.REMAINDER)
