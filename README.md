@@ -58,6 +58,8 @@ SSH로 AI가 원격 실행하는 경우에는 작업 폴더가 `/root`이므로 
 python3 fury_dashboard.py furiosa-npu1 --interval 5
 ```
 
+![FuryFriends 대시보드 화면](docs/dashboard.png)
+
 ### 제거 / 문제 해결
 
 ```bash
